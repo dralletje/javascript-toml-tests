@@ -1,0 +1,34 @@
+name = "String utilities"
+
+[options]
+trim = false
+
+[[tests]]
+name = "returns input as-is"
+input = "hello"
+output = "hello"
+
+[[tests]]
+name = "returns input with option override"
+input = "  hello  "
+output = "hello"
+[tests.options]
+trim = true
+
+[[suites]]
+name = "Uppercase suite"
+
+[suites.options]
+uppercase = true
+
+[[suites.tests]]
+name = "uppercases input"
+input = "hello"
+output = "HELLO"
+
+[[suites.tests]]
+name = "uppercases and trims"
+input = "  hello  "
+output = "HELLO"
+[suites.tests.options]
+trim = true

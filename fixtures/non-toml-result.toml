@@ -1,0 +1,11 @@
+name = "Non-TOML detection"
+
+[[tests]]
+name = "should fail when result has undefined"
+input = "return-undefined"
+output = "should not match"
+
+[[tests]]
+name = "should fail when result has a function"
+input = "return-function"
+output = "should not match"
