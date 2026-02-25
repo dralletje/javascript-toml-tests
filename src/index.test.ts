@@ -49,16 +49,26 @@ describe("Test 2: Nameless suites", () => {
 });
 
 /**
- * Test 3: Non-TOML result detection (expected failures)
- * Tests that toml_test correctly detects and fails when functions return non-TOML-expressible values.
- * This test group is skipped because the tests inside are expected to fail.
+ * Test 3: Non-TOML result detection
+ * Wraps each registered test in an assert.throws to verify the non-TOML error.
  */
-describe("Test 3: Non-TOML result detection (expected failures)", { skip: "These tests demonstrate failure behavior for non-TOML results" }, () => {
+describe("Test 3: Non-TOML result detection", () => {
   function nonTomlReturner(input: string, _options: any): any {
     if (input === "return-undefined") return { value: undefined };
     if (input === "return-function") return { fn: () => {} };
     return input;
   }
 
-  toml_test(fixture("non-toml-result.toml"), nonTomlReturner, harness);
+  const expectThrowsHarness: TestHarness = {
+    describe,
+    it: (name, fn) => it(name, () => {
+      assert.throws(fn, (err: Error) => {
+        assert.match(err.message, /non-TOML-expressible/);
+        return true;
+      });
+    }),
+    equal: assert.deepStrictEqual,
+  };
+
+  toml_test(fixture("non-toml-result.toml"), nonTomlReturner, expectThrowsHarness);
 });
