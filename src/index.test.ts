@@ -1,6 +1,21 @@
 import { describe, it } from "node:test";
-import { toml_test } from "./index.ts";
+import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
 import path from "node:path";
+import { toml_test } from "./index.ts";
+import type { TestHarness } from "./index.ts";
+
+/** Wire up node:test as the harness */
+const harness: TestHarness = {
+  describe,
+  it,
+  equal: assert.deepStrictEqual,
+};
+
+/** Helper to load a fixture as a TOML string */
+function fixture(name: string): string {
+  return readFileSync(path.resolve(import.meta.dirname, "../fixtures", name), "utf-8");
+}
 
 /**
  * Test 1: Basic suite with options merging
@@ -14,7 +29,7 @@ describe("Test 1: Basic suite with options merging", () => {
     return result;
   }
 
-  toml_test(path.resolve(import.meta.dirname, "../fixtures/basic.toml"), stringUtil);
+  toml_test(fixture("basic.toml"), stringUtil, harness);
 });
 
 /**
@@ -30,7 +45,7 @@ describe("Test 2: Nameless suites", () => {
     return result;
   }
 
-  toml_test(path.resolve(import.meta.dirname, "../fixtures/nameless-suite.toml"), prefixSuffix);
+  toml_test(fixture("nameless-suite.toml"), prefixSuffix, harness);
 });
 
 /**
@@ -45,5 +60,5 @@ describe("Test 3: Non-TOML result detection (expected failures)", { skip: "These
     return input;
   }
 
-  toml_test(path.resolve(import.meta.dirname, "../fixtures/non-toml-result.toml"), nonTomlReturner);
+  toml_test(fixture("non-toml-result.toml"), nonTomlReturner, harness);
 });

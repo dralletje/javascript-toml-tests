@@ -1,12 +1,26 @@
-import { describe, it } from "node:test";
-import { strict as assert } from "node:assert";
 import { parse } from "smol-toml";
-import { readFileSync } from "node:fs";
 
 /**
- * Type alias for a test function that takes input and options and returns a result.
+ * Type alias for the function under test.
  */
 export type TomlTestFn = (input: string, options: any) => any;
+
+/**
+ * Framework-agnostic test harness interface.
+ * The caller provides these functions from whatever test framework they use
+ * (node:test, vitest, jest, mocha, etc.).
+ */
+export interface TestHarness {
+  /** Register a test suite / group (like `describe` in most frameworks) */
+  describe: (name: string, fn: () => void) => void;
+  /** Register a single test case (like `it` or `test`) */
+  it: (name: string, fn: () => void) => void;
+  /**
+   * Assert deep equality between actual and expected values.
+   * Should throw on mismatch.
+   */
+  equal: (actual: unknown, expected: unknown) => void;
+}
 
 /**
  * Recursively finds all paths in a value that contain non-TOML-expressible types.
@@ -18,7 +32,7 @@ function findNonTomlPaths(value: unknown, path: string = "result"): string[] {
 
   function isPlainObject(obj: unknown): boolean {
     if (obj === null || typeof obj !== "object") return false;
-    const proto = Object.getPrototypeOf(obj);
+    const proto = Object.getPrototypeOf(obj) as unknown;
     return proto === Object.prototype || proto === null;
   }
 
@@ -40,14 +54,14 @@ function findNonTomlPaths(value: unknown, path: string = "result"): string[] {
       return false;
     }
 
-    // Arrays: check if all elements are TOML-expressible
+    // Arrays: check elements recursively
     if (Array.isArray(val)) {
-      return true; // We'll check elements recursively
+      return true;
     }
 
-    // Plain objects: check if all values are TOML-expressible
+    // Plain objects: check values recursively
     if (isPlainObject(val)) {
-      return true; // We'll check values recursively
+      return true;
     }
 
     // Everything else (undefined, Symbol, Function, Set, Map, RegExp, class instances, etc.)
@@ -55,13 +69,11 @@ function findNonTomlPaths(value: unknown, path: string = "result"): string[] {
   }
 
   function walk(val: unknown, currentPath: string): void {
-    // Check if this value itself is non-TOML
     if (!isTomlExpressible(val)) {
       nonTomlPaths.push(currentPath);
       return;
     }
 
-    // Recursively check array elements
     if (Array.isArray(val)) {
       for (let i = 0; i < val.length; i++) {
         walk(val[i], `${currentPath}[${i}]`);
@@ -69,9 +81,8 @@ function findNonTomlPaths(value: unknown, path: string = "result"): string[] {
       return;
     }
 
-    // Recursively check object values
     if (val !== null && typeof val === "object" && isPlainObject(val)) {
-      for (const [key, value] of Object.entries(val)) {
+      for (const [key, value] of Object.entries(val as Record<string, unknown>)) {
         walk(value, `${currentPath}.${key}`);
       }
       return;
@@ -87,24 +98,28 @@ function findNonTomlPaths(value: unknown, path: string = "result"): string[] {
  * Handles options merging from parent to child scope.
  */
 function processSuite(
-  suite: any,
+  suite: Record<string, unknown>,
   parentOptions: Record<string, unknown>,
-  fn: TomlTestFn
+  fn: TomlTestFn,
+  harness: TestHarness
 ): void {
   // Merge options: parent options + suite options
-  const mergedOptions = { ...parentOptions, ...(suite.options || {}) };
+  const suiteOptions = (suite.options ?? {}) as Record<string, unknown>;
+  const mergedOptions = { ...parentOptions, ...suiteOptions };
 
-  // Function that runs the contents of this suite
   const runContents = () => {
     // Process test cases
-    if (suite.tests && Array.isArray(suite.tests)) {
-      for (const test of suite.tests) {
-        it(test.name, () => {
+    const tests = suite.tests;
+    if (Array.isArray(tests)) {
+      for (const test of tests) {
+        const t = test as Record<string, unknown>;
+        harness.it(t.name as string, () => {
           // Merge test-level options on top of suite options
-          const testOptions = { ...mergedOptions, ...(test.options || {}) };
+          const testOptions = (t.options ?? {}) as Record<string, unknown>;
+          const finalOptions = { ...mergedOptions, ...testOptions };
 
           // Call the test function
-          const actual = fn(test.input, testOptions);
+          const actual = fn(t.input as string, finalOptions);
 
           // Validate that the result contains only TOML-expressible types
           const nonTomlPaths = findNonTomlPaths(actual);
@@ -115,37 +130,39 @@ function processSuite(
           }
 
           // Compare against expected output
-          assert.deepStrictEqual(actual, test.output);
+          harness.equal(actual, t.output);
         });
       }
     }
 
     // Process nested suites
-    if (suite.suites && Array.isArray(suite.suites)) {
-      for (const nestedSuite of suite.suites) {
-        processSuite(nestedSuite, mergedOptions, fn);
+    const suites = suite.suites;
+    if (Array.isArray(suites)) {
+      for (const nestedSuite of suites) {
+        processSuite(nestedSuite as Record<string, unknown>, mergedOptions, fn, harness);
       }
     }
   };
 
   // If the suite has a name, wrap in describe block
   if (suite.name && typeof suite.name === "string") {
-    describe(suite.name, runContents);
+    harness.describe(suite.name, runContents);
   } else {
-    // Otherwise, run contents directly at current nesting level
+    // Nameless suites run contents directly at the current nesting level
     runContents();
   }
 }
 
 /**
- * Loads a TOML test file and runs all test suites against the provided function.
- * Uses Node's built-in test framework (node:test).
+ * Parses a TOML test document and registers test suites/cases using the
+ * provided test harness. Framework-agnostic — works with node:test, vitest,
+ * jest, mocha, or any framework that provides describe/it/equal.
+ *
+ * @param toml - TOML source string describing the test suite
+ * @param fn - The function under test
+ * @param harness - Test framework bindings (describe, it, equal)
  */
-export function toml_test(filepath: string, fn: TomlTestFn): void {
-  // Read and parse the TOML file
-  const content = readFileSync(filepath, "utf-8");
-  const suite = parse(content);
-
-  // Process the root suite with empty parent options
-  processSuite(suite, {}, fn);
+export function toml_test(toml: string, fn: TomlTestFn, harness: TestHarness): void {
+  const suite = parse(toml);
+  processSuite(suite, {}, fn, harness);
 }
