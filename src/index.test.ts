@@ -63,6 +63,7 @@ describe("Test 3: Non-TOML result detection", () => {
     describe,
     it: (name, fn) => it(name, () => {
       assert.throws(fn, (err: Error) => {
+        assert.match(err.message, /non-toml-result\.toml:\d+:/);
         assert.match(err.message, /non-TOML-expressible/);
         return true;
       });
@@ -70,5 +71,37 @@ describe("Test 3: Non-TOML result detection", () => {
     equal: assert.deepStrictEqual,
   };
 
-  toml_test(fixture("non-toml-result.toml"), nonTomlReturner, expectThrowsHarness);
+  toml_test(fixture("non-toml-result.toml"), nonTomlReturner, expectThrowsHarness, "non-toml-result.toml");
+});
+
+/**
+ * Test 4: Source line numbers in error messages
+ * Verifies that when a source parameter is provided, error messages include the source:line format.
+ */
+describe("Test 4: Source line numbers in error messages", () => {
+  function alwaysFails(input: string, _options: any): any {
+    throw new Error("intentional failure");
+  }
+
+  const sourceLineHarness: TestHarness = {
+    describe,
+    it: (name, fn) => it(name, () => {
+      assert.throws(fn, (err: Error) => {
+        // When source is provided, error should include "test.toml:N:" format
+        assert.match(err.message, /test\.toml:\d+:/);
+        return true;
+      });
+    }),
+    equal: assert.deepStrictEqual,
+  };
+
+  // Create a minimal TOML with a test
+  const minimalToml = `
+[[tests]]
+name = "test 1"
+input = "hello"
+output = "hello"
+`;
+
+  toml_test(minimalToml, alwaysFails, sourceLineHarness, "test.toml");
 });

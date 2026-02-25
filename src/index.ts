@@ -6,6 +6,14 @@ import { parse } from "smol-toml";
 export type TomlTestFn = (input: string, options: any) => any;
 
 /**
+ * Recursive structure mirroring suite nesting, containing only line numbers.
+ */
+interface SuiteLineInfo {
+  testLines: number[];      // line number for each [[tests]] entry at this level
+  suiteLines: SuiteLineInfo[]; // line info for each [[suites]] entry
+}
+
+/**
  * Framework-agnostic test harness interface.
  * The caller provides these functions from whatever test framework they use
  * (node:test, vitest, jest, mocha, etc.).
@@ -20,6 +28,58 @@ export interface TestHarness {
    * Should throw on mismatch.
    */
   equal: (actual: unknown, expected: unknown) => void;
+}
+
+/**
+ * Scans TOML source for array-of-tables headers and builds a tree of line numbers
+ * mirroring the suite nesting structure.
+ */
+function scanTestLines(toml: string): SuiteLineInfo {
+  const lines = toml.split("\n");
+  const headerRegex = /^\s*\[\[(.+?)\]\]\s*$/;
+
+  // Collect all array-of-tables headers with their line numbers
+  const headers: Array<{ path: string; line: number }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line) {
+      const match = line.match(headerRegex);
+      if (match && match[1]) {
+        headers.push({ path: match[1].trim(), line: i + 1 }); // 1-indexed
+      }
+    }
+  }
+
+  // Build the tree from the flat list of headers
+  const root: SuiteLineInfo = { testLines: [], suiteLines: [] };
+
+  for (const { path, line } of headers) {
+    // Split path into segments: "suites.suites.tests" -> ["suites", "suites", "tests"]
+    const segments = path.split(".");
+
+    // Navigate to the right suite
+    let current: SuiteLineInfo = root;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i];
+      if (seg === "suites") {
+        // Navigate into the last suite at this level
+        if (current.suiteLines.length > 0) {
+          current = current.suiteLines[current.suiteLines.length - 1]!;
+        }
+      }
+      // Skip other segments — they're not suite navigation
+    }
+
+    const lastSegment = segments[segments.length - 1];
+    if (lastSegment === "tests") {
+      current.testLines.push(line);
+    } else if (lastSegment === "suites") {
+      current.suiteLines.push({ testLines: [], suiteLines: [] });
+    }
+    // Ignore other paths like "tests.options", "suites.options" etc.
+  }
+
+  return root;
 }
 
 /**
@@ -101,7 +161,9 @@ function processSuite(
   suite: Record<string, unknown>,
   parentOptions: Record<string, unknown>,
   fn: TomlTestFn,
-  harness: TestHarness
+  harness: TestHarness,
+  lineInfo: SuiteLineInfo,
+  source?: string
 ): void {
   // Merge options: parent options + suite options
   const suiteOptions = (suite.options ?? {}) as Record<string, unknown>;
@@ -111,26 +173,38 @@ function processSuite(
     // Process test cases
     const tests = suite.tests;
     if (Array.isArray(tests)) {
-      for (const test of tests) {
+      for (let testIndex = 0; testIndex < tests.length; testIndex++) {
+        const test = tests[testIndex];
         const t = test as Record<string, unknown>;
         harness.it(t.name as string, () => {
           // Merge test-level options on top of suite options
           const testOptions = (t.options ?? {}) as Record<string, unknown>;
           const finalOptions = { ...mergedOptions, ...testOptions };
 
-          // Call the test function
-          const actual = fn(t.input as string, finalOptions);
+          // Get line number for this test
+          const line = lineInfo.testLines[testIndex];
+          const location = line ? (source ? `${source}:${line}` : `line ${line}`) : undefined;
 
-          // Validate that the result contains only TOML-expressible types
-          const nonTomlPaths = findNonTomlPaths(actual);
-          if (nonTomlPaths.length > 0) {
-            throw new Error(
-              `Result contains non-TOML-expressible values at: ${nonTomlPaths.join(", ")}`
-            );
+          try {
+            // Call the test function
+            const actual = fn(t.input as string, finalOptions);
+
+            // Validate that the result contains only TOML-expressible types
+            const nonTomlPaths = findNonTomlPaths(actual);
+            if (nonTomlPaths.length > 0) {
+              throw new Error(
+                `Result contains non-TOML-expressible values at: ${nonTomlPaths.join(", ")}`
+              );
+            }
+
+            // Compare against expected output
+            harness.equal(actual, t.output);
+          } catch (err) {
+            if (err instanceof Error && location) {
+              err.message = `${location}: ${err.message}`;
+            }
+            throw err;
           }
-
-          // Compare against expected output
-          harness.equal(actual, t.output);
         });
       }
     }
@@ -138,8 +212,17 @@ function processSuite(
     // Process nested suites
     const suites = suite.suites;
     if (Array.isArray(suites)) {
-      for (const nestedSuite of suites) {
-        processSuite(nestedSuite as Record<string, unknown>, mergedOptions, fn, harness);
+      for (let suiteIndex = 0; suiteIndex < suites.length; suiteIndex++) {
+        const nestedSuite = suites[suiteIndex];
+        const nestedLineInfo = lineInfo.suiteLines[suiteIndex] ?? { testLines: [], suiteLines: [] };
+        processSuite(
+          nestedSuite as Record<string, unknown>,
+          mergedOptions,
+          fn,
+          harness,
+          nestedLineInfo,
+          source
+        );
       }
     }
   };
@@ -161,8 +244,10 @@ function processSuite(
  * @param toml - TOML source string describing the test suite
  * @param fn - The function under test
  * @param harness - Test framework bindings (describe, it, equal)
+ * @param source - Optional source label (e.g. filename) for error messages
  */
-export function toml_test(toml: string, fn: TomlTestFn, harness: TestHarness): void {
+export function toml_test(toml: string, fn: TomlTestFn, harness: TestHarness, source?: string): void {
   const suite = parse(toml);
-  processSuite(suite, {}, fn, harness);
+  const lineInfo = scanTestLines(toml);
+  processSuite(suite, {}, fn, harness, lineInfo, source);
 }
