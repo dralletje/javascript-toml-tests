@@ -40,33 +40,52 @@ Works with any framework that provides `describe`, `it`, and a deep-equal assert
 
 ## TOML test file format
 
-A test file is a **TestSuite** at the top level:
+Test files use **TOML 1.1**, which allows multiline inline tables — handy for writing expected output that is a nested object. Parsed by [`smol-toml`](https://github.com/nicolo-ribaudo/smol-toml) which supports TOML 1.1.
 
 ```toml
-name = "My parser"          # optional — creates a describe() block
-
-[options]                    # optional — base options for all tests
-dialect = "strict"
-
 [[tests]]
-name = "parses empty input"
-input = ""
-output = {}
+name = "document = number"
+input = "1"
+output = 1
 
-[[tests]]
-name = "parses a word"
-input = "hello"
-output = "hello"
-[tests.options]              # optional — merged on top of suite options
-dialect = "loose"
 
-[[suites]]                   # optional — nested sub-suites
-name = "Edge cases"
+[[suites]]
+name = "Object"
+
 
 [[suites.tests]]
-name = "handles unicode"
-input = "cafe\u0301"
-output = "cafe\u0301"
+name = "One-key object"
+input = '{ "key": "value" }'
+output = { key = "value" }
+
+
+[[suites.tests]]
+name = "Multiline object"
+input = """
+{
+	"key": "value"
+}"""
+
+
+[[tests]]
+name = "Complex"
+input = """
+{
+ 	"number": 10,
+ 	"object": {
+		"nested": {
+			"key": "}"
+		}
+	}
+}"""
+output = {
+	number = 10,
+	object = {
+		nested = {
+			key = "}"
+		}
+	}
+}
 ```
 
 ### Schema
