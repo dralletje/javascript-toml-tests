@@ -13,7 +13,7 @@ npm install toml-test
 ```typescript
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { toml_test } from "toml-test";
 import type { TestHarness } from "toml-test";
 
@@ -23,7 +23,7 @@ const harness: TestHarness = {
   equal: assert.deepStrictEqual,
 };
 
-const toml = readFileSync("./tests/my-parser.toml", "utf-8");
+const toml = await readFile("./tests/my-parser.toml", "utf-8");
 
 toml_test(toml, (input, options) => {
   return myParser(input, options);
@@ -33,7 +33,7 @@ toml_test(toml, (input, options) => {
 Run with Node's test runner:
 
 ```bash
-node --test --experimental-strip-types src/**/*.test.ts
+node --test src/**/*.test.ts
 ```
 
 Works with any framework that provides `describe`, `it`, and a deep-equal assertion — node:test, vitest, jest, mocha, etc.
