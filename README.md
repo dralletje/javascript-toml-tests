@@ -15,7 +15,7 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
 import { toml_test } from "toml-test";
-import type { TestHarness } from "toml-test";
+import type { TestHarness, TomlValue } from "toml-test";
 
 const harness: TestHarness = {
   describe,
@@ -25,9 +25,14 @@ const harness: TestHarness = {
 
 const toml = await readFile("./tests/my-parser.toml", "utf-8");
 
-toml_test(toml, (input, options) => {
-  return myParser(input, options);
-}, harness, "my-parser.toml");
+toml_test(
+  toml,
+  (input, options) => {
+    return myParser(input, options);
+  },
+  harness,
+  "my-parser.toml",
+);
 ```
 
 Run with Node's test runner:
@@ -44,30 +49,40 @@ Test files use **TOML 1.1**, which allows multiline inline tables — handy for 
 
 ```toml
 [[tests]]
-name = "document = number"
-input = "1"
-output = 1
+name = "string input"
+input = "hello world"
+output = "HELLO WORLD"
+
+[[tests]]
+name = "numeric input"
+input = 42
+output = 84
+
+[[tests]]
+name = "boolean input"
+input = true
+output = false
+
+[[tests]]
+name = "object input"
+input = { x = 1, y = 2 }
+output = 3
+
+[[tests]]
+name = "array input"
+input = [10, 20, 30]
+output = 60
 
 
 [[suites]]
-name = "Object"
-
+name = "JSON parsing"
 
 [[suites.tests]]
 name = "One-key object"
 input = '{ "key": "value" }'
 output = { key = "value" }
 
-
 [[suites.tests]]
-name = "Multiline object"
-input = """
-{
-	"key": "value"
-}"""
-
-
-[[tests]]
 name = "Complex"
 input = """
 {
@@ -92,10 +107,13 @@ output = {
 
 ```typescript
 interface TestCase {
-  name: string;
-  input: string;
+  name?: string;
+  input: TomlValue;
   options?: Record<string, TomlValue>;
-  output: TomlValue;
+  // Exactly one of the following three:
+  output?: TomlValue;
+  throws?: true | string;
+  doesntThrow?: true;
 }
 
 interface TestSuite {
@@ -104,6 +122,48 @@ interface TestSuite {
   tests?: TestCase[];
   suites?: TestSuite[];
 }
+```
+
+### Assertion types
+
+Each test case must have **exactly one** of `output`, `throws`, or `doesntThrow`.
+
+#### `output` — compare return value
+
+The function's return value is deep-compared against the expected value. Non-TOML-expressible values in the result cause an explicit failure (see [Non-TOML result detection](#non-toml-result-detection)).
+
+```toml
+[[tests]]
+name = "uppercases input"
+input = "hello"
+output = "HELLO"
+```
+
+#### `throws` — expect an error
+
+Set `throws = true` to assert that the function throws any error. Set `throws` to a string to assert that the error message matches a regular expression pattern.
+
+```toml
+[[tests]]
+name = "rejects bad input"
+input = "bad"
+throws = true
+
+[[tests]]
+name = "error message matches pattern"
+input = "bad"
+throws = "invalid.*format"
+```
+
+#### `doesntThrow` — expect no error
+
+Set `doesntThrow = true` to assert that the function completes without throwing. The return value is ignored — only the absence of an error is checked.
+
+```toml
+[[tests]]
+name = "handles edge case gracefully"
+input = ""
+doesntThrow = true
 ```
 
 ### Options merging
@@ -154,8 +214,8 @@ function toml_test(
   toml: string,
   fn: TomlTestFn,
   harness: TestHarness,
-  source?: string
-): void
+  source?: string,
+): void;
 ```
 
 Parses a TOML test document and registers test suites/cases using the provided harness.
@@ -178,8 +238,47 @@ interface TestHarness {
 ### `TomlTestFn`
 
 ```typescript
-type TomlTestFn = (input: string, options: any) => any;
+type TomlTestFn = (input: TomlValue, options: any) => any;
 ```
+
+The `input` can be any TOML-expressible value — string, number, boolean, Date, array, or object. This allows test cases to pass structured data directly:
+
+```toml
+[[tests]]
+name = "string input"
+input = "hello"
+output = "HELLO"
+
+[[tests]]
+name = "numeric input"
+input = 42
+output = 84
+
+[[tests]]
+name = "object input"
+input = { x = 1, y = 2 }
+output = 3
+
+[[tests]]
+name = "array input"
+input = [1, 2, 3]
+output = 6
+```
+
+### `TomlValue`
+
+```typescript
+type TomlValue =
+  | string
+  | number
+  | bigint
+  | boolean
+  | Date
+  | TomlValue[]
+  | { [key: string]: TomlValue };
+```
+
+Represents any value expressible in TOML. Used for both `input` and `output` fields in test cases.
 
 ## Development
 

@@ -1,30 +1,33 @@
 {
-  "name": "toml-test",
-  "version": "1.0.0",
+  "name": "@dral/toml-tests",
+  "version": "5.2.0",
   "description": "Testing utility that loads TOML test suites and runs them against a function",
   "type": "module",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    }
+    ".": "./src/index.ts"
   },
   "scripts": {
-    "build": "tsc",
-    "test": "node --test --experimental-strip-types --test-timeout=10000 src/**/*.test.ts"
+    "prepublishOnly": "echo 'ERROR: Publish from dist/, not the repo root. Run: pnpm run build && cd dist && pnpm publish' && exit 1",
+    "typecheck": "tsc --noEmit -p src/tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "test": "node --test --experimental-strip-types --test-timeout=10000 'src/**/*.test.ts'",
+    "build": "dral-bundle . --out dist",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "smol-toml": "^1.6.0"
+    "smol-toml": "^1.6.0",
+    "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@dral/bundle": "^1.0.4",
     "@dral/tsconfig": "^1.0.0",
     "@tsconfig/node24": "^24.0.4",
     "@types/node": "^25.3.0",
+    "prettier": "^3.5.3",
     "typescript": "^5.9.3"
-  }
+  },
+  "packageManager": "pnpm@12.0.0"
 }

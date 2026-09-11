@@ -5,8 +5,7 @@
     "@tsconfig/node24/tsconfig.json"
   ],
   "compilerOptions": {
-    "noEmit": true,
-    "types": ["node"]
+    "noEmit": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src"]
 }

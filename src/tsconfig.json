@@ -1,0 +1,8 @@
+{
+  "extends": ["@dral/tsconfig/modern", "@dral/tsconfig/reasonable"],
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "nodenext"
+  },
+  "exclude": ["./**/*.test.ts"]
+}

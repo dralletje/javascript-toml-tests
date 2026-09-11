@@ -1,0 +1,16 @@
+name = "Throws tests"
+
+[[tests]]
+name = "throws on bad input"
+input = "bad"
+throws = true
+
+[[tests]]
+name = "throws matching pattern"
+input = "bad"
+throws = "went wrong"
+
+[[tests]]
+name = "doesnt throw on good input"
+input = "good"
+doesntThrow = true
