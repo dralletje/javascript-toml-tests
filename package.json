@@ -15,7 +15,10 @@
     "format:check": "prettier --check ."
   },
   "keywords": [],
-  "author": "",
+  "author": "Michiel Dral <michiel@dral.dev>",
+  "repository": {
+    "url": "https://github.com/dralletje/javascript-toml-tests"
+  },
   "license": "ISC",
   "dependencies": {
     "smol-toml": "^1.6.0",
