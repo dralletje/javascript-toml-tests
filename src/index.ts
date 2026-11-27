@@ -17,15 +17,61 @@ export type TomlValue =
   | { [key: string]: TomlValue };
 
 /**
- * Type alias for the function under test.
- * Generic over Input, Options, and Output so callers can narrow the types.
- * Defaults preserve backward compatibility with untyped usage.
+ * What `compare` receives: the result of `run` and the test case's `output`.
  */
-export type TomlTestFn<
+export interface TomlTestComparison<
+  Output extends TomlValue = TomlValue,
+  Actual = unknown,
+> {
+  /** What `run` returned */
+  actual: Actual;
+  /** The test case's `output` */
+  output: Output;
+  /** The harness's deep-equal assertion */
+  deepEqual: (actual: unknown, expected: unknown) => void;
+}
+
+/**
+ * What toml_test takes. Generic over Input, Options, Output and Actual (what
+ * `run` returns) so callers can narrow the types.
+ */
+export interface TomlTestOptions<
   Input extends TomlValue = TomlValue,
   Options extends Record<string, TomlValue> = Record<string, TomlValue>,
   Output extends TomlValue = TomlValue,
-> = (input: Input, options: Options) => Output | Promise<Output>;
+  Actual = unknown,
+> {
+  /** TOML source describing the test suite */
+  toml: string;
+  /** Test framework bindings, usually from `adapters` */
+  harness: TestHarness;
+  /** The code under test, called for every test case */
+  run: (input: Input, options: Options) => Actual | Promise<Actual>;
+  /**
+   * Checks the result of `run`, only in tests with an `output`.
+   * Defaults to `deepEqual(actual, output)`.
+   */
+  compare?: (comparison: TomlTestComparison<Output, Actual>) => void | Promise<void>;
+  /** Label (e.g. filename) for error messages */
+  source?: string;
+}
+
+/** The default compare: the harness's deep-equal */
+function compareDeepEqual({
+  actual,
+  output,
+  deepEqual,
+}: TomlTestComparison<any, unknown>): void {
+  deepEqual(actual, output);
+}
+
+/** toml_test's options, with the default compare filled in */
+interface SuiteConfig {
+  harness: TestHarness;
+  run: (input: any, options: any) => unknown;
+  compare: (comparison: TomlTestComparison<any, any>) => void | Promise<void>;
+  source?: string;
+}
 
 /**
  * Recursive structure mirroring suite nesting, containing only line numbers.
@@ -117,10 +163,10 @@ export interface TestHarness {
   /** Register a single test case (like `it` or `test`) */
   it: (name: string, options: TestOpts, fn: () => void | Promise<void>) => void;
   /**
-   * Assert deep equality between actual and expected values.
-   * Should throw on mismatch.
+   * Assert deep equality between actual and expected values: the test
+   * framework's own deep-equal. Should throw on mismatch.
    */
-  equal: (actual: unknown, expected: unknown) => void;
+  deepEqual: (actual: unknown, expected: unknown) => void;
 }
 
 /**
@@ -179,8 +225,9 @@ function scanTestLines(toml: string): SuiteLineInfo {
  * Recursively finds all paths in a value that contain non-TOML-expressible types.
  * TOML-expressible types are: string, number, bigint, boolean, Date, plain objects, and arrays.
  * Returns an array of dot-path strings where non-TOML values are found.
+ * Not called by toml_test itself: a test's `run` calls it when it wants the check.
  */
-function findNonTomlPaths(value: unknown, path: string = "result"): string[] {
+export function findNonTomlPaths(value: unknown, path: string = "result"): string[] {
   const nonTomlPaths: string[] = [];
 
   function isPlainObject(obj: unknown): boolean {
@@ -254,21 +301,29 @@ function findNonTomlPaths(value: unknown, path: string = "result"): string[] {
 }
 
 /**
+ * Checks the error `run` threw against a test's `throws`: `true` accepts any
+ * error, a string is a regex pattern the message must match.
+ */
+function checkThrown(throws: true | string, err: Error): void {
+  if (throws === true) return;
+  if (!new RegExp(throws).test(err.message)) {
+    throw new Error(
+      `Expected error message to match pattern "${throws}", but got: "${err.message}"`,
+    );
+  }
+}
+
+/**
  * Processes a test suite recursively, creating describe/it blocks as needed.
  * Handles options merging from parent to child scope.
  */
-function processSuite<
-  Input extends TomlValue,
-  Options extends Record<string, TomlValue>,
-  Output extends TomlValue,
->(
+function processSuite(
   suite: TestSuite,
   parentOptions: Record<string, unknown>,
-  fn: TomlTestFn<Input, Options, Output>,
-  harness: TestHarness,
+  config: SuiteConfig,
   lineInfo: SuiteLineInfo,
-  source?: string,
 ): void {
+  const { harness, run, compare, source } = config;
   // Merge options: parent options + suite options
   const suiteOptions = (suite.options ?? {})
   const mergedOptions = { ...parentOptions, ...suiteOptions };
@@ -301,58 +356,33 @@ function processSuite<
             : undefined;
 
           try {
-            // Call the test function (await in case it's async)
-            const actual = await fn(test.input as Input, finalOptions as Options);
-
-            // Determine which assertion type is being used
-            const hasOutput = test.output !== undefined;
-            const hasThrows = test.throws !== undefined;
-            const hasDoesntThrow = test.doesntThrow !== undefined;
-
-            if (hasOutput) {
-              // output assertion: validate non-TOML types, then compare
-              const nonTomlPaths = findNonTomlPaths(actual);
-              if (nonTomlPaths.length > 0) {
-                throw new Error(
-                  `Result contains non-TOML-expressible values at: ${nonTomlPaths.join(", ")}`,
-                );
+            let actual: unknown;
+            try {
+              // Call the code under test (await in case it's async)
+              actual = await run(test.input, finalOptions);
+            } catch (err) {
+              // Only an error from run can be the error a `throws` test expects
+              if (test.throws !== undefined && err instanceof Error) {
+                checkThrown(test.throws, err);
+                return;
               }
-              await harness.equal(actual, test.output);
-            } else if (hasThrows) {
+              throw err;
+            }
+
+            if (test.throws !== undefined) {
               // throws assertion: should have thrown, but didn't
               throw new Error("Expected function to throw");
-            } else if (hasDoesntThrow) {
-              // doesntThrow assertion: just verify it didn't throw (already passed)
-              // No additional checks needed
             }
+            if (test.output !== undefined) {
+              await compare({
+                actual,
+                output: test.output,
+                deepEqual: harness.deepEqual,
+              });
+            }
+            // doesntThrow: run finished without an error
           } catch (err) {
-            // Check if this is a "throws" test that actually threw
-            const hasThrows = test.throws !== undefined;
-            if (hasThrows && err instanceof Error) {
-              const throwsValue = test.throws;
-              if (throwsValue === true) {
-                // Any error is fine, test passes
-                return;
-              } else if (typeof throwsValue === "string") {
-                // Check if error message matches the pattern
-                const pattern = new RegExp(throwsValue);
-                if (pattern.test(err.message)) {
-                  // Pattern matches, test passes
-                  return;
-                } else {
-                  // Pattern doesn't match, fail with descriptive message
-                  const newErr = new Error(
-                    `Expected error message to match pattern "${throwsValue}", but got: "${err.message}"`,
-                  );
-                  if (location) {
-                    newErr.message = `${location}: ${newErr.message}`;
-                  }
-                  throw newErr;
-                }
-              }
-            }
-
-            // For non-throws tests or other errors, add location and re-throw
+            // Add the test's location and re-throw
             if (err instanceof Error && location) {
               try {
                 err.message = `${location}: ${err.message}`;
@@ -377,14 +407,7 @@ function processSuite<
           testLines: [],
           suiteLines: [],
         };
-        processSuite(
-          nestedSuite as Record<string, unknown>,
-          mergedOptions,
-          fn,
-          harness,
-          nestedLineInfo,
-          source,
-        );
+        processSuite(nestedSuite!, mergedOptions, config, nestedLineInfo);
       }
     }
   };
@@ -398,21 +421,16 @@ function processSuite<
  * provided test harness. Framework-agnostic — works with node:test, vitest,
  * jest, mocha, or any framework that provides describe/it/equal.
  *
- * @param toml - TOML source string describing the test suite
- * @param fn - The function under test
- * @param harness - Test framework bindings (describe, it, equal)
- * @param source - Optional source label (e.g. filename) for error messages
+ * `run` is called for every test case; `compare` checks its result in tests
+ * with an `output`.
  */
 export function toml_test<
   Input extends TomlValue = TomlValue,
   Options extends Record<string, TomlValue> = Record<string, TomlValue>,
   Output extends TomlValue = TomlValue,
->(
-  toml: string,
-  fn: TomlTestFn<Input, Options, Output>,
-  harness: TestHarness,
-  source?: string,
-): void {
+  Actual = unknown,
+>(options: TomlTestOptions<Input, Options, Output, Actual>): void {
+  const { toml, harness, source } = options;
   const suite = parse(toml);
   const lineInfo = scanTestLines(toml);
 
@@ -431,5 +449,17 @@ export function toml_test<
     return;
   }
 
-  processSuite(suite, {}, fn, harness, lineInfo, source);
+  // Use zod's output, not smol-toml's: its tables are plain objects, while
+  // smol-toml's have a null prototype that strict deep-equals reject
+  processSuite(
+    validationResult.data,
+    {},
+    {
+      harness,
+      run: options.run,
+      compare: options.compare ?? compareDeepEqual,
+      source,
+    },
+    lineInfo,
+  );
 }

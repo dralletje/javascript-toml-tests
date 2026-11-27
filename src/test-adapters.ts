@@ -1,3 +1,5 @@
+import type { TestHarness } from "./index.ts";
+
 export type TestFn = (...args: any[]) => any;
 export type TestOpts = {
   skip?: boolean | string;
@@ -83,25 +85,43 @@ export const suiteAdapters = {
   },
 };
 
-export let adapters = {
-  node: {
-    test: testAdapters.node,
-    suite: suiteAdapters.node,
-  },
-  vitest: {
-    test: testAdapters.vitest,
-    suite: suiteAdapters.vitest,
-  },
-  jest: {
-    test: testAdapters.jest,
-    suite: suiteAdapters.jest,
-  },
-  bun: {
-    test: testAdapters.bun,
-    suite: suiteAdapters.bun,
-  },
-  playwright: {
-    test: testAdapters.playwright,
-    suite: suiteAdapters.playwright,
-  },
-}
+/** A `expect(actual).toEqual(expected)` deep-equal, as vitest, jest, bun and playwright have */
+const expectToEqual =
+  (expect: any) =>
+  (actual: unknown, expected: unknown): void => {
+    expect(actual).toEqual(expected);
+  };
+
+/**
+ * Builds a TestHarness from a test framework's own functions, using the
+ * framework's default deep-equal assertion.
+ */
+export const adapters = {
+  /** node:test, with node:assert's deepStrictEqual */
+  node: (t: { describe: any; it: any; assert: any }): TestHarness => ({
+    describe: suiteAdapters.node(t.describe),
+    it: testAdapters.node(t.it),
+    deepEqual: (actual, expected) => t.assert.deepStrictEqual(actual, expected),
+  }),
+  vitest: (t: { describe: any; it: any; expect: any }): TestHarness => ({
+    describe: suiteAdapters.vitest(t.describe),
+    it: testAdapters.vitest(t.it),
+    deepEqual: expectToEqual(t.expect),
+  }),
+  jest: (t: { describe: any; it: any; expect: any }): TestHarness => ({
+    describe: suiteAdapters.jest(t.describe),
+    it: testAdapters.jest(t.it),
+    deepEqual: expectToEqual(t.expect),
+  }),
+  bun: (t: { describe: any; it: any; expect: any }): TestHarness => ({
+    describe: suiteAdapters.bun(t.describe),
+    it: testAdapters.bun(t.it),
+    deepEqual: expectToEqual(t.expect),
+  }),
+  /** `describe` is playwright's `test.describe`, `it` is `test` */
+  playwright: (t: { describe: any; it: any; expect: any }): TestHarness => ({
+    describe: suiteAdapters.playwright(t.describe),
+    it: testAdapters.playwright(t.it),
+    deepEqual: expectToEqual(t.expect),
+  }),
+};

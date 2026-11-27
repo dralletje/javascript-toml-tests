@@ -2,15 +2,15 @@ import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { toml_test } from "./index.ts";
-import type { TestHarness, TomlValue } from "./index.ts";
+import { adapters, findNonTomlPaths, toml_test } from "./index.ts";
+import type {
+  TestHarness,
+  TomlTestComparison,
+  TomlValue,
+} from "./index.ts";
 
 /** Wire up node:test as the harness */
-const harness: TestHarness = {
-  describe,
-  it,
-  equal: assert.deepStrictEqual,
-};
+const harness: TestHarness = adapters.node({ describe, it, assert });
 
 /** Helper to load a fixture as a TOML string */
 function fixture(name: string): string {
@@ -18,6 +18,41 @@ function fixture(name: string): string {
     path.resolve(import.meta.dirname, "../fixtures", name),
     "utf-8",
   );
+}
+
+/**
+ * A harness whose tests must fail: each test passes only when the registered
+ * test function rejects with an error matching `check`.
+ */
+function expectFailureHarness(check: (err: Error) => void): TestHarness {
+  return {
+    describe,
+    it: (name, _options, fn) =>
+      it(name, async () => {
+        await assert.rejects(
+          async () => fn(),
+          (err: Error) => {
+            check(err);
+            return true;
+          },
+        );
+      }),
+    deepEqual: assert.deepStrictEqual,
+  };
+}
+
+/** A harness that only records the tests it is given */
+function capturingHarness() {
+  const registered: Array<{ name: string; fn: () => void | Promise<void> }> =
+    [];
+  const harness: TestHarness = {
+    describe: (_name, _options, fn) => fn(),
+    it: (name, _options, fn) => {
+      registered.push({ name, fn });
+    },
+    deepEqual: assert.deepStrictEqual,
+  };
+  return { harness, registered };
 }
 
 /**
@@ -32,7 +67,7 @@ describe("Test 1: Basic suite with options merging", () => {
     return result;
   }
 
-  toml_test(fixture("basic.toml"), stringUtil, harness);
+  toml_test({ toml: fixture("basic.toml"), run: stringUtil, harness });
 });
 
 /**
@@ -48,47 +83,52 @@ describe("Test 2: Nameless suites", () => {
     return result;
   }
 
-  toml_test(fixture("nameless-suite.toml"), prefixSuffix, harness);
+  toml_test({
+    toml: fixture("nameless-suite.toml"),
+    run: prefixSuffix,
+    harness,
+  });
 });
 
 /**
  * Test 3: Non-TOML result detection
- * Wraps each registered test in an assert.throws to verify the non-TOML error.
+ * compare checks the result explicitly with findNonTomlPaths.
  */
 describe("Test 3: Non-TOML result detection", () => {
-  function nonTomlReturner(input: TomlValue, _options: any): any {
+  function nonTomlReturner(input: TomlValue): any {
     if ((input as string) === "return-undefined") return { value: undefined };
     if ((input as string) === "return-function") return { fn: () => {} };
     return input;
   }
 
-  const expectThrowsHarness: TestHarness = {
-    describe,
-    it: (name, fn) =>
-      it(name, async () => {
-        await assert.rejects(
-          async () => {
-            const result = fn();
-            if (result instanceof Promise) {
-              await result;
-            }
-          },
-          (err: Error) => {
-            assert.match(err.message, /non-toml-result\.toml:\d+:/);
-            assert.match(err.message, /non-TOML-expressible/);
-            return true;
-          },
+  toml_test({
+    toml: fixture("non-toml-result.toml"),
+    run: nonTomlReturner,
+    compare: ({ actual, output, deepEqual }) => {
+      const nonTomlPaths = findNonTomlPaths(actual);
+      if (nonTomlPaths.length > 0) {
+        throw new Error(
+          `Result contains non-TOML-expressible values at: ${nonTomlPaths.join(", ")}`,
         );
-      }),
-    equal: assert.deepStrictEqual,
-  };
+      }
+      deepEqual(actual, output);
+    },
+    harness: expectFailureHarness((err) => {
+      assert.match(err.message, /non-toml-result\.toml:\d+:/);
+      assert.match(
+        err.message,
+        /non-TOML-expressible values at: result\.(value|fn)$/,
+      );
+    }),
+    source: "non-toml-result.toml",
+  });
 
-  toml_test(
-    fixture("non-toml-result.toml"),
-    nonTomlReturner,
-    expectThrowsHarness,
-    "non-toml-result.toml",
-  );
+  it("finds nested non-TOML values by path", () => {
+    assert.deepStrictEqual(
+      findNonTomlPaths({ a: [1, null], b: { c: new Map() }, d: new Date() }),
+      ["result.a[1]", "result.b.c"],
+    );
+  });
 });
 
 /**
@@ -96,85 +136,62 @@ describe("Test 3: Non-TOML result detection", () => {
  * Verifies that when a source parameter is provided, error messages include the source:line format.
  */
 describe("Test 4: Source line numbers in error messages", () => {
-  function alwaysFails(input: TomlValue, _options: any): any {
-    throw new Error("intentional failure");
-  }
-
-  const sourceLineHarness: TestHarness = {
-    describe,
-    it: (name, fn) =>
-      it(name, async () => {
-        await assert.rejects(
-          async () => {
-            const result = fn();
-            if (result instanceof Promise) {
-              await result;
-            }
-          },
-          (err: Error) => {
-            // When source is provided, error should include "test.toml:N:" format
-            assert.match(err.message, /test\.toml:\d+:/);
-            return true;
-          },
-        );
-      }),
-    equal: assert.deepStrictEqual,
-  };
-
-  // Create a minimal TOML with a test
-  const minimalToml = `
+  toml_test({
+    toml: `
 [[tests]]
 name = "test 1"
 input = "hello"
 output = "hello"
-`;
+`,
+    run: () => {
+      throw new Error("intentional failure");
+    },
+    harness: expectFailureHarness((err) => {
+      assert.match(err.message, /^test\.toml:2: intentional failure$/);
+    }),
+    source: "test.toml",
+  });
 
-  toml_test(minimalToml, alwaysFails, sourceLineHarness, "test.toml");
+  toml_test({
+    toml: `
+[[tests]]
+name = "compare fails"
+input = "hello"
+output = "HELLO"
+`,
+    run: (input) => input,
+    harness: expectFailureHarness((err) => {
+      assert.ok(err instanceof assert.AssertionError);
+      assert.match(err.message, /^test\.toml:2: /);
+    }),
+    source: "test.toml",
+  });
 });
 
 /**
- * Test: TomlDate is TOML-expressible
- * Verifies that Date objects (including smol-toml's TomlDate) pass the non-TOML check.
+ * Test: Dates
+ * compare can transform values before comparing: smol-toml's TomlDate is not
+ * deepStrictEqual to a plain Date, so compare the timestamps.
  */
-describe("Test: TomlDate is TOML-expressible", () => {
-  function dateReturner(_input: TomlValue, _options: any): any {
-    // Return a Date object that matches what smol-toml parses
-    const date = new Date("2024-01-01T00:00:00Z");
-    return { timestamp: date };
-  }
-
-  // Use a custom harness that compares dates by value, not by type
-  const dateHarness: TestHarness = {
-    describe,
-    it,
-    equal: (actual: unknown, expected: unknown) => {
-      // Custom equality that treats Date and TomlDate as equivalent if they have the same time
-      if (
-        actual !== null
-        && typeof actual === "object"
-        && expected !== null
-        && typeof expected === "object"
-        && "timestamp" in actual
-        && "timestamp" in expected
-      ) {
-        const actualDate = (actual as any).timestamp;
-        const expectedDate = (expected as any).timestamp;
-        if (actualDate instanceof Date && expectedDate instanceof Date) {
-          assert.strictEqual(actualDate.getTime(), expectedDate.getTime());
-          return;
-        }
-      }
-      assert.deepStrictEqual(actual, expected);
-    },
-  };
-
-  const toml = `
+describe("Test: Dates", () => {
+  type Stamped = { timestamp: Date };
+  toml_test({
+    toml: `
 [[tests]]
-name = "date values are TOML-expressible"
+name = "compares dates by time"
 input = "anything"
 output = { timestamp = 2024-01-01T00:00:00Z }
-`;
-  toml_test(toml, dateReturner, dateHarness);
+`,
+    run: (): Stamped => ({ timestamp: new Date("2024-01-01T00:00:00Z") }),
+    compare: ({
+      actual,
+      output,
+      deepEqual,
+    }: TomlTestComparison<Stamped, Stamped>) => {
+      deepEqual(actual.timestamp.getTime(), output.timestamp.getTime());
+    },
+    harness,
+  });
 });
 
 /**
@@ -182,38 +199,21 @@ output = { timestamp = 2024-01-01T00:00:00Z }
  * Verifies that when no source parameter is provided, errors show "line N:" format.
  */
 describe("Test: Error without source shows line number only", () => {
-  function alwaysFails(_input: TomlValue, _options: any): any {
-    throw new Error("intentional failure");
-  }
-
-  const noSourceHarness: TestHarness = {
-    describe,
-    it: (name, fn) =>
-      it(name, async () => {
-        await assert.rejects(
-          async () => {
-            const result = fn();
-            if (result instanceof Promise) {
-              await result;
-            }
-          },
-          (err: Error) => {
-            assert.match(err.message, /^line \d+:/);
-            assert.doesNotMatch(err.message, /\.toml/);
-            return true;
-          },
-        );
-      }),
-    equal: assert.deepStrictEqual,
-  };
-
-  const toml = `
+  toml_test({
+    toml: `
 [[tests]]
 name = "will fail"
 input = "hello"
 output = "hello"
-`;
-  toml_test(toml, alwaysFails, noSourceHarness);
+`,
+    run: () => {
+      throw new Error("intentional failure");
+    },
+    harness: expectFailureHarness((err) => {
+      assert.match(err.message, /^line \d+:/);
+      assert.doesNotMatch(err.message, /\.toml/);
+    }),
+  });
 });
 
 /**
@@ -221,23 +221,17 @@ output = "hello"
  * Verifies that an empty tests array doesn't register any tests.
  */
 describe("Test: Empty test array", () => {
-  const toml = `
+  const { harness: counting, registered } = capturingHarness();
+  toml_test({
+    toml: `
 name = "Empty suite"
 tests = []
-`;
-  // Should not crash, should not register any tests
-  let testCount = 0;
-  const countingHarness: TestHarness = {
-    describe: (_name, fn) => fn(),
-    it: (_name, _fn) => {
-      testCount++;
-    },
-    equal: assert.deepStrictEqual,
-  };
-  toml_test(toml, () => "unused", countingHarness);
-  // Wrap in an it() to assert
+`,
+    run: () => {},
+    harness: counting,
+  });
   it("registers no tests for empty array", () => {
-    assert.strictEqual(testCount, 0);
+    assert.strictEqual(registered.length, 0);
   });
 });
 
@@ -246,11 +240,8 @@ tests = []
  * Verifies that root-level options are applied to all tests.
  */
 describe("Test: Root-level options", () => {
-  function multiply(input: TomlValue, options: any): number {
-    return parseInt(input as string) * options.factor;
-  }
-
-  const toml = `
+  toml_test({
+    toml: `
 [options]
 factor = 3
 
@@ -265,29 +256,46 @@ input = "5"
 output = 25
 [tests.options]
 factor = 5
-`;
-  toml_test(toml, multiply, harness);
+`,
+    run: (input, options) =>
+      parseInt(input as string) * (options.factor as number),
+    harness,
+  });
 });
 
 /**
  * Test: Object output (deep equality)
- * Verifies that object outputs are compared with deep equality.
+ * TOML tables compare equal to object literals under node's deepStrictEqual.
  */
 describe("Test: Object output", () => {
-  function parseKeyValue(input: TomlValue, _options: any): any {
+  function parseKeyValue(input: TomlValue) {
     const parts = (input as string).split("=");
     const key = parts[0] ?? "";
     const value = parts[1] ?? "";
     return { key: key.trim(), value: value.trim() };
   }
 
-  const toml = `
+  toml_test({
+    toml: `
 [[tests]]
 name = "parses key-value pair"
 input = "color = blue"
 output = { key = "color", value = "blue" }
-`;
-  toml_test(toml, parseKeyValue, harness);
+`,
+    run: parseKeyValue,
+    harness,
+  });
+
+  toml_test({
+    toml: `
+[[tests]]
+name = "compares tables nested in arrays"
+input = "color = blue"
+output = { list = [{ key = "color", value = "blue" }] }
+`,
+    run: (input) => ({ list: [parseKeyValue(input)] }),
+    harness,
+  });
 });
 
 /**
@@ -295,66 +303,104 @@ output = { key = "color", value = "blue" }
  * Verifies that throws assertions work with both true and pattern matching.
  */
 describe("Test: throws assertion", () => {
-  function mayThrow(input: TomlValue, _options: any): any {
+  function mayThrow(input: TomlValue): TomlValue {
     if ((input as string) === "bad") throw new Error("something went wrong");
     return input;
   }
 
-  const toml = `
+  toml_test({ toml: fixture("throws.toml"), run: mayThrow, harness });
+
+  toml_test({
+    toml: `
 [[tests]]
-name = "throws on bad input"
+name = "pattern doesn't match"
 input = "bad"
+throws = "nope"
+
+[[tests]]
+name = "doesn't throw"
+input = "good"
+throws = true
+`,
+    run: mayThrow,
+    harness: expectFailureHarness((err) => {
+      assert.match(
+        err.message,
+        /^line \d+: (Expected error message to match pattern "nope"|Expected function to throw)/,
+      );
+    }),
+  });
+});
+
+/**
+ * Test: compare only runs for tests with an output
+ */
+describe("Test: compare only runs for output tests", () => {
+  const compared: unknown[] = [];
+  const { harness: capturing, registered } = capturingHarness();
+  toml_test({
+    toml: `
+[[tests]]
+input = "a"
+output = "a"
+
+[[tests]]
+input = "b"
 throws = true
 
 [[tests]]
-name = "throws matching pattern"
-input = "bad"
-throws = "went wrong"
-`;
-  toml_test(toml, mayThrow, harness);
-});
-
-/**
- * Test: doesntThrow assertion
- * Verifies that doesntThrow assertions work correctly.
- */
-describe("Test: doesntThrow assertion", () => {
-  function safeFunction(input: TomlValue, _options: any): any {
-    return (input as string).toUpperCase();
-  }
-
-  const toml = `
-[[tests]]
-name = "runs without throwing"
-input = "hello"
+input = "c"
 doesntThrow = true
-`;
-  toml_test(toml, safeFunction, harness);
+`,
+    run: (input) => {
+      if (input === "b") throw new Error("b");
+      return input;
+    },
+    compare: ({ actual }) => {
+      compared.push(actual);
+    },
+    harness: capturing,
+  });
+
+  it("calls compare once, for the output test", async () => {
+    for (const test of registered) await test.fn();
+    assert.deepStrictEqual(compared, ["a"]);
+  });
 });
 
 /**
- * Test: Name falls back to input
- * Verifies that when name is omitted, the test name is set to the input value.
+ * Test: Name fallback
+ * When name is omitted, the test is named after the source and its position.
  */
-describe("Test: Name falls back to input", () => {
-  let registeredName = "";
-  const nameCapturingHarness: TestHarness = {
-    describe: (_name, fn) => fn(),
-    it: (name, fn) => {
-      registeredName = name;
-      // Don't actually run fn, just capture the name
-    },
-    equal: assert.deepStrictEqual,
-  };
-
+describe("Test: Name fallback", () => {
   const toml = `
 [[tests]]
 input = "hello world"
 output = "hello world"
+
+[[tests]]
+input = 42
+output = 42
 `;
-  toml_test(toml, (input) => input, nameCapturingHarness);
-  it("uses input as test name when name is omitted", () => {
-    assert.strictEqual(registeredName, "hello world");
+  const withSource = capturingHarness();
+  toml_test({
+    toml,
+    run: () => {},
+    harness: withSource.harness,
+    source: "names.toml",
+  });
+  const withoutSource = capturingHarness();
+  toml_test({ toml, run: () => {}, harness: withoutSource.harness });
+
+  it("uses source and position as test name when name is omitted", () => {
+    assert.deepStrictEqual(
+      withSource.registered.map((t) => t.name),
+      ["names.toml #1", "names.toml #2"],
+    );
+    assert.deepStrictEqual(
+      withoutSource.registered.map((t) => t.name),
+      ["Unknown #1", "Unknown #2"],
+    );
   });
 });
 
@@ -363,158 +409,123 @@ output = "hello world"
  * Verifies that schema validation errors are registered as failing tests.
  */
 describe("Test: Schema validation errors", () => {
-  // A test with neither output, throws, nor doesntThrow
-  const invalidToml = `
+  const { harness: capturing, registered } = capturingHarness();
+  toml_test({
+    // A test with neither output, throws, nor doesntThrow
+    toml: `
 [[tests]]
 name = "missing assertion"
 input = "hello"
-`;
-
-  let registeredTests: Array<{ name: string; fn: () => void | Promise<void> }> =
-    [];
-  const capturingHarness: TestHarness = {
-    describe: (_name, fn) => fn(),
-    it: (name, fn) => {
-      registeredTests.push({ name, fn });
-    },
-    equal: assert.deepStrictEqual,
-  };
-
-  toml_test(invalidToml, (input) => input, capturingHarness);
+`,
+    run: () => {},
+    harness: capturing,
+  });
 
   it("registers a failing test for schema errors", () => {
-    assert.ok(registeredTests.length > 0);
-    const firstTest = registeredTests[0];
+    const firstTest = registered[0];
     assert.ok(firstTest);
     assert.throws(() => firstTest.fn(), /output.*throws.*doesntThrow/i);
   });
 });
 
 /**
- * Test: Async test function
- * Verifies that async test functions work correctly.
+ * Test: Async run and compare
+ * Verifies that async run and compare functions are awaited.
  */
-describe("Test: Async test function", () => {
-  async function asyncUppercase(
-    input: TomlValue,
-    _options: any,
-  ): Promise<string> {
-    return (input as string).toUpperCase();
-  }
-
+describe("Test: Async run and compare", () => {
   const toml = `
 [[tests]]
 name = "async uppercase"
 input = "hello"
 output = "HELLO"
 `;
-  toml_test(toml, asyncUppercase, harness);
+  toml_test({
+    toml,
+    run: async (input) => (input as string).toUpperCase(),
+    harness,
+  });
+
+  toml_test({
+    toml,
+    run: (input) => input,
+    compare: async ({ actual, output, deepEqual }) => {
+      await Promise.resolve();
+      deepEqual(actual, output);
+    },
+    harness: expectFailureHarness((err) => {
+      assert.ok(err instanceof assert.AssertionError);
+    }),
+  });
 });
 
 /**
- * Test: Numeric input
- * Verifies that numeric inputs are passed through correctly.
+ * Test: Input types
+ * Verifies that numbers, booleans, tables and arrays are passed through as input.
  */
-describe("Test: Numeric input", () => {
-  function doubleIt(input: TomlValue, _options: any): number {
-    return (input as number) * 2;
-  }
+describe("Test: Input types", () => {
+  const operations: Record<string, (input: any) => unknown> = {
+    double: (input: number) => input * 2,
+    negate: (input: boolean) => !input,
+    greet: (input: { name: string; greeting: string }) =>
+      `${input.greeting}, ${input.name}!`,
+    sum: (input: number[]) => input.reduce((a, b) => a + b, 0),
+  };
 
-  const toml = `
+  toml_test({
+    toml: `
 [[tests]]
 name = "doubles an integer"
 input = 21
 output = 42
+options = { op = "double" }
 
 [[tests]]
 name = "doubles a float"
 input = 1.5
 output = 3.0
-`;
-  toml_test(toml, doubleIt, harness);
-});
+options = { op = "double" }
 
-/**
- * Test: Boolean input
- * Verifies that boolean inputs are passed through correctly.
- */
-describe("Test: Boolean input", () => {
-  function negate(input: TomlValue, _options: any): boolean {
-    return !(input as boolean);
-  }
-
-  const toml = `
 [[tests]]
-name = "negates true"
+name = "negates a boolean"
 input = true
 output = false
+options = { op = "negate" }
 
-[[tests]]
-name = "negates false"
-input = false
-output = true
-`;
-  toml_test(toml, negate, harness);
-});
-
-/**
- * Test: Object input
- * Verifies that inline table inputs are passed through correctly.
- */
-describe("Test: Object input", () => {
-  function greet(input: TomlValue, _options: any): string {
-    const obj = input as { name: string; greeting: string };
-    return `${obj.greeting}, ${obj.name}!`;
-  }
-
-  const toml = `
 [[tests]]
 name = "greets from object input"
 input = { name = "Alice", greeting = "Hello" }
 output = "Hello, Alice!"
-`;
-  toml_test(toml, greet, harness);
-});
+options = { op = "greet" }
 
-/**
- * Test: Array input
- * Verifies that array inputs are passed through correctly.
- */
-describe("Test: Array input", () => {
-  function sum(input: TomlValue, _options: any): number {
-    return (input as number[]).reduce((a, b) => a + b, 0);
-  }
-
-  const toml = `
 [[tests]]
 name = "sums an array of numbers"
 input = [1, 2, 3, 4]
 output = 10
-`;
-  toml_test(toml, sum, harness);
+options = { op = "sum" }
+`,
+    run: (input, options) => operations[options.op as string]!(input),
+    harness,
+  });
 });
 
 /**
- * Test: Name fallback with non-string input
- * Verifies that when name is omitted and input is not a string, String(input) is used.
+ * Test: Adapters use the framework's deep-equal
  */
-describe("Test: Name fallback with non-string input", () => {
-  let registeredName = "";
-  const nameCapturingHarness: TestHarness = {
-    describe: (_name, fn) => fn(),
-    it: (name, _fn) => {
-      registeredName = name;
-    },
-    equal: assert.deepStrictEqual,
-  };
+describe("Test: Adapters", () => {
+  it("expect-based adapters call expect(actual).toEqual(expected)", () => {
+    const calls: unknown[][] = [];
+    const expect = (actual: unknown) => ({
+      toEqual: (expected: unknown) => calls.push([actual, expected]),
+    });
+    const built = adapters.vitest({ describe, it, expect });
+    built.deepEqual({ a: 1 }, { a: 1 });
+    assert.deepStrictEqual(calls, [[{ a: 1 }, { a: 1 }]]);
+  });
 
-  const toml = `
-[[tests]]
-input = 42
-output = 42
-`;
-  toml_test(toml, (input) => input, nameCapturingHarness);
-  it("uses String(input) as test name for non-string input", () => {
-    assert.strictEqual(registeredName, "42");
+  it("node adapter uses assert.deepStrictEqual", () => {
+    assert.throws(
+      () => harness.deepEqual(new Date(0), { valueOf: () => 0 }),
+      assert.AssertionError,
+    );
   });
 });

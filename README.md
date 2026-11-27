@@ -1,11 +1,11 @@
 # toml-test
 
-A framework-agnostic testing utility that parses TOML test suites and runs them against a function. Define test cases and expected outputs in TOML, pass in your test framework's `describe`/`it`/`equal`, and `toml_test` registers everything for you.
+A framework-agnostic testing utility that parses TOML test suites and registers them with your test framework. Define test cases and expected outputs in TOML, give `toml_test` the code to run, and it registers everything for you.
 
 ## Install
 
 ```bash
-npm install toml-test
+npm install @dral/toml-tests
 ```
 
 ## Usage
@@ -14,25 +14,18 @@ npm install toml-test
 import { describe, it } from "node:test";
 import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
-import { toml_test } from "toml-test";
-import type { TestHarness, TomlValue } from "toml-test";
+import { adapters, toml_test } from "@dral/toml-tests";
 
-const harness: TestHarness = {
-  describe,
-  it,
-  equal: assert.deepStrictEqual,
-};
+const harness = adapters.node({ describe, it, assert });
 
 const toml = await readFile("./tests/my-parser.toml", "utf-8");
 
-toml_test(
+toml_test({
   toml,
-  (input, options) => {
-    return myParser(input, options);
-  },
+  run: (input, options) => myParser(input, options),
   harness,
-  "my-parser.toml",
-);
+  source: "my-parser.toml",
+});
 ```
 
 Run with Node's test runner:
@@ -41,7 +34,34 @@ Run with Node's test runner:
 node --test src/**/*.test.ts
 ```
 
-Works with any framework that provides `describe`, `it`, and a deep-equal assertion — node:test, vitest, jest, mocha, etc.
+`run` is called for every test case. In tests with an `output`, its result is compared to `output` with your test framework's own deep-equal, taken from the harness. To transform either side first, or assert something other than equality, pass `compare`:
+
+```typescript
+toml_test({
+  toml,
+  run: (input, options) => myParser(input, options),
+  compare: ({ actual, output, deepEqual }) => {
+    deepEqual(actual.toJSON(), output);
+  },
+  harness,
+});
+```
+
+`compare` receives `actual` (what `run` returned), `output` and the harness's `deepEqual`. It's only called in tests with an `output`.
+
+### Other test frameworks
+
+`adapters` builds a harness for each supported framework, using that framework's default deep-equal:
+
+| Adapter | Pass in | `deepEqual` is |
+|---|---|---|
+| `adapters.node` | `describe`, `it`, `assert` (from `node:assert`) | `assert.deepStrictEqual` |
+| `adapters.vitest` | `describe`, `it`, `expect` | `expect(actual).toEqual(expected)` |
+| `adapters.jest` | `describe`, `it`, `expect` | `expect(actual).toEqual(expected)` |
+| `adapters.bun` | `describe`, `it`, `expect` | `expect(actual).toEqual(expected)` |
+| `adapters.playwright` | `describe: test.describe`, `it: test`, `expect` | `expect(actual).toEqual(expected)` |
+
+These deep-equals differ: `deepStrictEqual` also compares prototypes, so smol-toml's `TomlDate` is not equal to a plain `Date`, while `toEqual` ignores prototypes and keys set to `undefined`. For anything else, write a `TestHarness` yourself.
 
 ## TOML test file format
 
@@ -128,9 +148,9 @@ interface TestSuite {
 
 Each test case must have **exactly one** of `output`, `throws`, or `doesntThrow`.
 
-#### `output` — compare return value
+#### `output` — expected value
 
-The function's return value is deep-compared against the expected value. Non-TOML-expressible values in the result cause an explicit failure (see [Non-TOML result detection](#non-toml-result-detection)).
+The result of `run` is checked against it by `compare`, which defaults to the harness's `deepEqual`.
 
 ```toml
 [[tests]]
@@ -141,7 +161,7 @@ output = "HELLO"
 
 #### `throws` — expect an error
 
-Set `throws = true` to assert that the function throws any error. Set `throws` to a string to assert that the error message matches a regular expression pattern.
+Set `throws = true` to assert that `run` throws any error. Set `throws` to a string to assert that the error message matches a regular expression pattern. `compare` isn't called.
 
 ```toml
 [[tests]]
@@ -157,7 +177,7 @@ throws = "invalid.*format"
 
 #### `doesntThrow` — expect no error
 
-Set `doesntThrow = true` to assert that the function completes without throwing. The return value is ignored — only the absence of an error is checked.
+Set `doesntThrow = true` to assert that `run` completes without throwing. Its return value is ignored and `compare` isn't called.
 
 ```toml
 [[tests]]
@@ -183,7 +203,23 @@ This lets you set defaults at the file level and override per-suite or per-test.
 
 ## Non-TOML result detection
 
-If the function under test returns a value containing types that cannot be expressed in TOML (`undefined`, `null`, `Symbol`, `Function`, `Set`, `Map`, `RegExp`, class instances, etc.), the test fails with a message listing the offending paths:
+`findNonTomlPaths(value)` lists the paths in a value that hold types TOML cannot express (`undefined`, `null`, `Symbol`, `Function`, `Set`, `Map`, `RegExp`, class instances, etc.). `toml_test` doesn't run it for you; call it in `compare` when you want the check:
+
+```typescript
+toml_test({
+  toml,
+  run: (input, options) => myParser(input, options),
+  compare: ({ actual, output, deepEqual }) => {
+    const paths = findNonTomlPaths(actual);
+    if (paths.length > 0) {
+      throw new Error(`Result contains non-TOML-expressible values at: ${paths.join(", ")}`);
+    }
+    deepEqual(actual, output);
+  },
+  harness,
+  source: "my-parser.toml",
+});
+```
 
 ```
 my-parser.toml:12: Result contains non-TOML-expressible values at: result.foo, result.items[2].bar
@@ -207,39 +243,49 @@ line 12: Expected values to be strictly deep-equal
 
 ## API
 
-### `toml_test(toml, fn, harness, source?)`
+### `toml_test(options)`
 
 ```typescript
-function toml_test(
-  toml: string,
-  fn: TomlTestFn,
-  harness: TestHarness,
-  source?: string,
-): void;
+function toml_test(options: TomlTestOptions): void;
+
+interface TomlTestOptions {
+  toml: string;
+  harness: TestHarness;
+  run: (input: TomlValue, options: Record<string, TomlValue>) => unknown;
+  compare?: (comparison: TomlTestComparison) => void | Promise<void>;
+  source?: string;
+}
+
+interface TomlTestComparison {
+  actual: unknown; // what run returned
+  output: TomlValue;
+  deepEqual: (actual: unknown, expected: unknown) => void; // the harness's
+}
 ```
 
 Parses a TOML test document and registers test suites/cases using the provided harness.
 
 - **toml** — TOML source string describing the test suite
-- **fn** — the function under test, called as `fn(input, mergedOptions)`
-- **harness** — test framework bindings (`describe`, `it`, `equal`)
+- **harness** — test framework bindings (`describe`, `it`, `deepEqual`), usually from `adapters`
+- **run** — the code under test, called as `run(input, mergedOptions)` for every test case; may be async
+- **compare** — checks the result of `run` in tests with an `output`; may be async. Defaults to `deepEqual(actual, output)`
 - **source** — optional label (e.g. filename) included in error messages
+
+`TomlTestOptions<Input, Options, Output, Actual>` and `TomlTestComparison<Output, Actual>` take type parameters to narrow these; TypeScript infers `Actual` from `run`.
 
 ### `TestHarness`
 
 ```typescript
 interface TestHarness {
-  describe: (name: string, fn: () => void) => void;
-  it: (name: string, fn: () => void) => void;
-  equal: (actual: unknown, expected: unknown) => void;
+  describe: (name: string, options: SuiteOpts, fn: () => void) => void;
+  it: (name: string, options: TestOpts, fn: () => void | Promise<void>) => void;
+  deepEqual: (actual: unknown, expected: unknown) => void;
 }
 ```
 
-### `TomlTestFn`
+`options` carries `only`, `skip` and `todo` from the TOML file.
 
-```typescript
-type TomlTestFn = (input: TomlValue, options: any) => any;
-```
+### Input values
 
 The `input` can be any TOML-expressible value — string, number, boolean, Date, array, or object. This allows test cases to pass structured data directly:
 
@@ -283,10 +329,9 @@ Represents any value expressible in TOML. Used for both `input` and `output` fie
 ## Development
 
 ```bash
-npm install
-npm test                      # run tests
-npx tsc --noEmit -p tsconfig.src.json   # type-check source (no node types)
-npx tsc --noEmit -p tsconfig.test.json  # type-check tests
+pnpm install
+pnpm test             # run tests
+pnpm run typecheck    # type-check source (no node types) and tests
 ```
 
 ## License
