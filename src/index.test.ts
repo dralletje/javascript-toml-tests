@@ -58,7 +58,11 @@ function capturingHarness() {
 
 /** A harness that records what it is given: groups as `a > b > test` names, with flags */
 function recordingHarness() {
-  const tests: Array<{ name: string; flags: TestFlags; fn: () => void | Promise<void> }> = [];
+  const tests: Array<{
+    name: string;
+    flags: TestFlags;
+    fn: () => void | Promise<void>;
+  }> = [];
   const groups: Array<{ name: string; flags: TestFlags }> = [];
   const stack: string[] = [];
   const harness: TestHarness = {
@@ -164,7 +168,10 @@ output = 1
       run: (input) => input,
       harness: recording.harness,
     });
-    assert.deepStrictEqual(recording.tests.map((t) => t.name), ["File > t"]);
+    assert.deepStrictEqual(
+      recording.tests.map((t) => t.name),
+      ["File > t"],
+    );
   });
 });
 
@@ -513,7 +520,12 @@ input = "hello"
 describe("Test: Invalid documents", () => {
   const invalid = (toml: string, source?: string) => {
     const recording = recordingHarness();
-    toml_test({ toml, run: (input) => input, harness: recording.harness, source });
+    toml_test({
+      toml,
+      run: (input) => input,
+      harness: recording.harness,
+      source,
+    });
     return recording;
   };
 
@@ -522,9 +534,10 @@ describe("Test: Invalid documents", () => {
       `[[tests]]\nname = "x"\ninput = 1\noutput = 1\noptoins = { a = 1 }\n`,
       "typo.test.toml",
     );
-    assert.deepStrictEqual(recording.tests.map((t) => t.name), [
-      "Invalid test file: tests[0].optoins",
-    ]);
+    assert.deepStrictEqual(
+      recording.tests.map((t) => t.name),
+      ["Invalid test file: tests[0].optoins"],
+    );
     assert.match(
       await recording.failure(),
       /^typo\.test\.toml:5: Unknown key "optoins", expected one of: name, input, options, output, throws, doesntThrow, only, skip, todo \(at tests\[0\]\.optoins\)$/,
@@ -532,7 +545,9 @@ describe("Test: Invalid documents", () => {
   });
 
   it("rejects a misspelled [[test]] table instead of running nothing", async () => {
-    const recording = invalid(`\n[[test]]\nname = "x"\ninput = 1\noutput = 1\n`);
+    const recording = invalid(
+      `\n[[test]]\nname = "x"\ninput = 1\noutput = 1\n`,
+    );
     assert.match(await recording.failure(), /^line 2: Unknown key "test"/);
   });
 
@@ -567,10 +582,14 @@ describe("Test: Invalid documents", () => {
 
   it("registers a failing test for a TOML syntax error, with its line", async () => {
     const recording = invalid(`[[tests]]\ninput = = 1\n`, "broken.toml");
-    assert.deepStrictEqual(recording.tests.map((t) => t.name), [
-      "Invalid TOML in broken.toml",
-    ]);
-    assert.match(await recording.failure(), /^broken\.toml:2: Invalid TOML document/);
+    assert.deepStrictEqual(
+      recording.tests.map((t) => t.name),
+      ["Invalid TOML in broken.toml"],
+    );
+    assert.match(
+      await recording.failure(),
+      /^broken\.toml:2: Invalid TOML document/,
+    );
   });
 });
 
@@ -597,7 +616,9 @@ describe("Test: Line numbers in every TOML style", () => {
 
   it("locates tests in an inline array", async () => {
     assert.deepStrictEqual(
-      await lineOfEachTest(`tests = [\n  { input = 1, output = 1 },\n\n  { input = 2, output = 2 },\n]\n`),
+      await lineOfEachTest(
+        `tests = [\n  { input = 1, output = 1 },\n\n  { input = 2, output = 2 },\n]\n`,
+      ),
       ["line 2", "line 4"],
     );
   });
@@ -692,7 +713,9 @@ only = true
       run: (input) => input,
       harness: recording.harness,
     });
-    assert.deepStrictEqual(recording.groups, [{ name: "S", flags: { todo: "later" } }]);
+    assert.deepStrictEqual(recording.groups, [
+      { name: "S", flags: { todo: "later" } },
+    ]);
     assert.deepStrictEqual(
       recording.tests.map((t) => t.flags),
       [{}, { skip: "flaky", only: true }],
@@ -806,24 +829,41 @@ describe("Test: Adapters", () => {
 
   it("registers todo/skip/only through the framework's variants", () => {
     const tests = fakeFramework(["todo", "skip", "only"]);
-    const built = adapters.vitest({ describe: () => {}, it: tests.f, expect: () => {} });
+    const built = adapters.vitest({
+      describe: () => {},
+      it: tests.f,
+      expect: () => {},
+    });
     built.it("a", { todo: "later" }, () => {});
     built.it("b", { skip: true }, () => {});
     built.it("c", { only: true }, () => {});
     built.it("d", {}, () => {});
-    assert.deepStrictEqual(tests.calls, ["todo a", "skip b", "only c", "plain d"]);
+    assert.deepStrictEqual(tests.calls, [
+      "todo a",
+      "skip b",
+      "only c",
+      "plain d",
+    ]);
   });
 
   it("skips a todo suite in jest, whose describe has no todo", () => {
     const suites = fakeFramework(["skip", "only"]);
-    const built = adapters.jest({ describe: suites.f, it: () => {}, expect: () => {} });
+    const built = adapters.jest({
+      describe: suites.f,
+      it: () => {},
+      expect: () => {},
+    });
     built.describe("S", { todo: true }, () => {});
     assert.deepStrictEqual(suites.calls, ["skip S"]);
   });
 
   it("registers a playwright todo as fixme", () => {
     const suites = fakeFramework(["skip", "only", "fixme"]);
-    const built = adapters.playwright({ describe: suites.f, it: () => {}, expect: () => {} });
+    const built = adapters.playwright({
+      describe: suites.f,
+      it: () => {},
+      expect: () => {},
+    });
     built.describe("S", { todo: true }, () => {});
     assert.deepStrictEqual(suites.calls, ["fixme S"]);
   });

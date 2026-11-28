@@ -51,12 +51,12 @@ toml_test({
 
 `adapters` builds a harness for each supported framework, using that framework's default deep-equal:
 
-| Adapter | Pass in | `deepEqual` is |
-|---|---|---|
-| `adapters.node` | `describe`, `it`, `assert` (from `node:assert`) | `assert.deepStrictEqual` |
-| `adapters.vitest` | `describe`, `it`, `expect` | `expect(actual).toEqual(expected)` |
-| `adapters.jest` | `describe`, `it`, `expect` | `expect(actual).toEqual(expected)` |
-| `adapters.bun` | `describe`, `it`, `expect` | `expect(actual).toEqual(expected)` |
+| Adapter               | Pass in                                         | `deepEqual` is                     |
+| --------------------- | ----------------------------------------------- | ---------------------------------- |
+| `adapters.node`       | `describe`, `it`, `assert` (from `node:assert`) | `assert.deepStrictEqual`           |
+| `adapters.vitest`     | `describe`, `it`, `expect`                      | `expect(actual).toEqual(expected)` |
+| `adapters.jest`       | `describe`, `it`, `expect`                      | `expect(actual).toEqual(expected)` |
+| `adapters.bun`        | `describe`, `it`, `expect`                      | `expect(actual).toEqual(expected)` |
 | `adapters.playwright` | `describe: test.describe`, `it: test`, `expect` | `expect(actual).toEqual(expected)` |
 
 These deep-equals differ: `deepStrictEqual` also compares prototypes, so smol-toml's `TomlDate` is not equal to a plain `Date`, while `toEqual` ignores prototypes and keys set to `undefined`. For anything else, write a `TestHarness` yourself.
@@ -221,7 +221,9 @@ toml_test({
   compare: ({ actual, output, deepEqual }) => {
     const paths = findNonTomlPaths(actual);
     if (paths.length > 0) {
-      throw new Error(`Result contains non-TOML-expressible values at: ${paths.join(", ")}`);
+      throw new Error(
+        `Result contains non-TOML-expressible values at: ${paths.join(", ")}`,
+      );
     }
     deepEqual(actual, output);
   },
@@ -262,7 +264,7 @@ Besides layout (tabs, blank lines, line breaks), it enforces:
 
 - `input`, `output` and `options` are one key-value, `input = { ... }`, not a `[tests.input]` table or dotted keys
 - Except when one holds a multiline string: then it's written as dotted keys, `input.file = """ ... """`
-- Keys in a fixed order: `name`, `input`, `options`, then `output` / `throws` / `doesntThrow`
+- Keys in a fixed order: `name`, `only` / `skip` / `todo`, `input`, `options`, then `output` / `throws` / `doesntThrow`
 
 For test files with another name, add an override with `"parser": "toml-test"`. If you also use another TOML plugin, such as `prettier-plugin-toml`, list this one after it.
 

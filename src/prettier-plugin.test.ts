@@ -275,6 +275,37 @@ extra = 1
       );
     });
 
+    it("puts only, skip and todo right after the name", async () => {
+      await assertFormats(
+        toml(`
+[[suites]]
+options = { a = 1 }
+todo = "later"
+name = "Suite"
+
+[[suites.tests]]
+output = "a"
+skip = "flaky"
+input = "a"
+only = true
+name = "t"
+`),
+        toml(`
+[[suites]]
+name = "Suite"
+todo = "later"
+options = { a = 1 }
+
+[[suites.tests]]
+name = "t"
+only = true
+skip = "flaky"
+input = "a"
+output = "a"
+`),
+      );
+    });
+
     it("puts a suite's name and options first", async () => {
       await assertFormats(
         toml(`

@@ -20,8 +20,9 @@
  *   (`input = { a.b = 1 }`) are folded into it.
  * - Except when it holds a multiline string (outside arrays): then it is
  *   written with dotted keys, `input.x = """..."""`, down to those strings.
- * - Keys in a fixed order: name, input, options, output, throws, doesntThrow,
- *   then the rest as written. Comments move with their key.
+ * - Keys in a fixed order: name, only, skip, todo, input, options, output,
+ *   throws, doesntThrow (suites: name, only, skip, todo, options), then
+ *   anything else as written. Comments move with their key.
  *
  * Usage, in .prettierrc: `{ "plugins": ["@dral/toml-tests/prettier"] }`.
  */
@@ -35,9 +36,19 @@ const { group, hardline, ifBreak, indent, join, line, literalline, softline } =
 
 const NAME = "toml-test";
 
+/** only/skip/todo right after the name: they say how the whole entry runs */
+const FLAGS = ["only", "skip", "todo"];
 const KEY_ORDER = {
-  test: ["name", "input", "options", "output", "throws", "doesntThrow"],
-  suite: ["name", "options"],
+  test: [
+    "name",
+    ...FLAGS,
+    "input",
+    "options",
+    "output",
+    "throws",
+    "doesntThrow",
+  ],
+  suite: ["name", ...FLAGS, "options"],
 };
 const FIELDS = {
   test: new Set(["input", "output", "options"]),
