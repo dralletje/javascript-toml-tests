@@ -1,6 +1,6 @@
 {
   "name": "@dral/toml-tests",
-  "version": "6.0.0",
+  "version": "6.1.0",
   "description": "Testing utility that loads TOML test suites and runs them against a function",
   "type": "module",
   "exports": {
