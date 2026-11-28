@@ -67,7 +67,7 @@ describe("Test 1: Basic suite with options merging", () => {
     return result;
   }
 
-  toml_test({ toml: fixture("basic.toml"), run: stringUtil, harness });
+  toml_test({ toml: fixture("basic.test.toml"), run: stringUtil, harness });
 });
 
 /**
@@ -84,7 +84,7 @@ describe("Test 2: Nameless suites", () => {
   }
 
   toml_test({
-    toml: fixture("nameless-suite.toml"),
+    toml: fixture("nameless-suite.test.toml"),
     run: prefixSuffix,
     harness,
   });
@@ -102,7 +102,7 @@ describe("Test 3: Non-TOML result detection", () => {
   }
 
   toml_test({
-    toml: fixture("non-toml-result.toml"),
+    toml: fixture("non-toml-result.test.toml"),
     run: nonTomlReturner,
     compare: ({ actual, output, deepEqual }) => {
       const nonTomlPaths = findNonTomlPaths(actual);
@@ -114,13 +114,13 @@ describe("Test 3: Non-TOML result detection", () => {
       deepEqual(actual, output);
     },
     harness: expectFailureHarness((err) => {
-      assert.match(err.message, /non-toml-result\.toml:\d+:/);
+      assert.match(err.message, /non-toml-result\.test\.toml:\d+:/);
       assert.match(
         err.message,
         /non-TOML-expressible values at: result\.(value|fn)$/,
       );
     }),
-    source: "non-toml-result.toml",
+    source: "non-toml-result.test.toml",
   });
 
   it("finds nested non-TOML values by path", () => {
@@ -308,7 +308,7 @@ describe("Test: throws assertion", () => {
     return input;
   }
 
-  toml_test({ toml: fixture("throws.toml"), run: mayThrow, harness });
+  toml_test({ toml: fixture("throws.test.toml"), run: mayThrow, harness });
 
   toml_test({
     toml: `

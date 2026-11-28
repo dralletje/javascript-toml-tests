@@ -1,17 +1,16 @@
 # Top-level suite has no name — tests should appear at root level
 
-[options]
-prefix = ">"
+options = { prefix = ">" }
 
 [[tests]]
 name = "prepends prefix"
 input = "hello"
 output = ">hello"
 
+
 [[suites]]
 # This nested suite also has no name — just provides extra options
-[suites.options]
-suffix = "<"
+options = { suffix = "<" }
 
 [[suites.tests]]
 name = "prepends prefix and appends suffix"

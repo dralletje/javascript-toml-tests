@@ -18,13 +18,13 @@ import { adapters, toml_test } from "@dral/toml-tests";
 
 const harness = adapters.node({ describe, it, assert });
 
-const toml = await readFile("./tests/my-parser.toml", "utf-8");
+const toml = await readFile("./tests/my-parser.test.toml", "utf-8");
 
 toml_test({
   toml,
   run: (input, options) => myParser(input, options),
   harness,
-  source: "my-parser.toml",
+  source: "my-parser.test.toml",
 });
 ```
 
@@ -46,8 +46,6 @@ toml_test({
   harness,
 });
 ```
-
-`compare` receives `actual` (what `run` returned), `output` and the harness's `deepEqual`. It's only called in tests with an `output`.
 
 ### Other test frameworks
 
@@ -74,24 +72,9 @@ input = "hello world"
 output = "HELLO WORLD"
 
 [[tests]]
-name = "numeric input"
-input = 42
-output = 84
-
-[[tests]]
-name = "boolean input"
-input = true
-output = false
-
-[[tests]]
 name = "object input"
 input = { x = 1, y = 2 }
 output = 3
-
-[[tests]]
-name = "array input"
-input = [10, 20, 30]
-output = 60
 
 
 [[suites]]
@@ -116,10 +99,8 @@ input = """
 output = {
 	number = 10,
 	object = {
-		nested = {
-			key = "}"
-		}
-	}
+		nested = { key = "}" },
+	},
 }
 ```
 
@@ -203,7 +184,7 @@ This lets you set defaults at the file level and override per-suite or per-test.
 
 ## Non-TOML result detection
 
-`findNonTomlPaths(value)` lists the paths in a value that hold types TOML cannot express (`undefined`, `null`, `Symbol`, `Function`, `Set`, `Map`, `RegExp`, class instances, etc.). `toml_test` doesn't run it for you; call it in `compare` when you want the check:
+`findNonTomlPaths(value)` lists the paths in a value that hold types TOML cannot express (`undefined`, `null`, `Symbol`, `Function`, `Set`, `Map`, `RegExp`, class instances, etc.), to catch internal types leaking into what should be plain data. `toml_test` doesn't run it for you; call it in `compare`:
 
 ```typescript
 toml_test({
@@ -217,22 +198,20 @@ toml_test({
     deepEqual(actual, output);
   },
   harness,
-  source: "my-parser.toml",
+  source: "my-parser.test.toml",
 });
 ```
 
 ```
-my-parser.toml:12: Result contains non-TOML-expressible values at: result.foo, result.items[2].bar
+my-parser.test.toml:12: Result contains non-TOML-expressible values at: result.foo, result.items[2].bar
 ```
-
-This catches accidental leakage of internal types into what should be a plain-data result.
 
 ## Source line numbers
 
 When a test fails, the error message includes the line number in the TOML file where the test case was defined. If you pass a `source` label (typically the filename), errors use `source:line` format:
 
 ```
-my-parser.toml:12: Expected values to be strictly deep-equal
+my-parser.test.toml:12: Expected values to be strictly deep-equal
 ```
 
 Without a source label, errors use `line N` format:
@@ -240,6 +219,24 @@ Without a source label, errors use `line N` format:
 ```
 line 12: Expected values to be strictly deep-equal
 ```
+
+## Formatting with Prettier
+
+Add the Prettier plugin to your Prettier config to format `*.test.toml` files like the examples above:
+
+```json
+{
+  "plugins": ["@dral/toml-tests/prettier"]
+}
+```
+
+Besides layout (tabs, blank lines, line breaks), it enforces:
+
+- `input`, `output` and `options` are one key-value, `input = { ... }`, not a `[tests.input]` table or dotted keys
+- Except when one holds a multiline string: then it's written as dotted keys, `input.file = """ ... """`
+- Keys in a fixed order: `name`, `input`, `options`, then `output` / `throws` / `doesntThrow`
+
+For test files with another name, add an override with `"parser": "toml-test"`. If you also use another TOML plugin, such as `prettier-plugin-toml`, list this one after it.
 
 ## API
 
@@ -268,7 +265,7 @@ Parses a TOML test document and registers test suites/cases using the provided h
 - **toml** — TOML source string describing the test suite
 - **harness** — test framework bindings (`describe`, `it`, `deepEqual`), usually from `adapters`
 - **run** — the code under test, called as `run(input, mergedOptions)` for every test case; may be async
-- **compare** — checks the result of `run` in tests with an `output`; may be async. Defaults to `deepEqual(actual, output)`
+- **compare** — checks the result of `run` in tests with an `output`, given `actual` (what `run` returned), `output` and the harness's `deepEqual`; may be async. Defaults to `deepEqual(actual, output)`
 - **source** — optional label (e.g. filename) included in error messages
 
 `TomlTestOptions<Input, Options, Output, Actual>` and `TomlTestComparison<Output, Actual>` take type parameters to narrow these; TypeScript infers `Actual` from `run`.
@@ -285,32 +282,6 @@ interface TestHarness {
 
 `options` carries `only`, `skip` and `todo` from the TOML file.
 
-### Input values
-
-The `input` can be any TOML-expressible value — string, number, boolean, Date, array, or object. This allows test cases to pass structured data directly:
-
-```toml
-[[tests]]
-name = "string input"
-input = "hello"
-output = "HELLO"
-
-[[tests]]
-name = "numeric input"
-input = 42
-output = 84
-
-[[tests]]
-name = "object input"
-input = { x = 1, y = 2 }
-output = 3
-
-[[tests]]
-name = "array input"
-input = [1, 2, 3]
-output = 6
-```
-
 ### `TomlValue`
 
 ```typescript
@@ -324,7 +295,7 @@ type TomlValue =
   | { [key: string]: TomlValue };
 ```
 
-Represents any value expressible in TOML. Used for both `input` and `output` fields in test cases.
+Any value expressible in TOML: what `input`, `output` and option values can be.
 
 ## Development
 

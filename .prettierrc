@@ -1,4 +1,5 @@
 {
   "experimentalTernaries": true,
-  "experimentalOperatorPosition": "start"
+  "experimentalOperatorPosition": "start",
+  "plugins": ["./src/prettier-plugin.ts"]
 }

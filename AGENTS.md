@@ -11,11 +11,13 @@ src/
   index.ts          Main module — exports toml_test(), findNonTomlPaths(), adapters and the types
   test-adapters.ts  adapters.<framework>() builds a TestHarness for node:test, vitest, jest, bun, playwright
   index.test.ts     Tests for the utility itself (uses node:test)
+  prettier-plugin.ts  Prettier plugin for .test.toml (export "./prettier"): prints toml-eslint-parser's tree in the house style
+  prettier-plugin.test.ts  Tests for the plugin
   tsconfig.json     Source config — extends @dral/tsconfig, noEmit
 fixtures/
-  basic.toml        Named suites, options merging, nesting
-  nameless-suite.toml  Nameless suites for option grouping
-  non-toml-result.toml  Non-TOML type detection
+  basic.test.toml   Named suites, options merging, nesting
+  nameless-suite.test.toml  Nameless suites for option grouping
+  non-toml-result.test.toml  Non-TOML type detection
 package.json        ESM package, "type": "module"
 pnpm-workspace.yaml Allows esbuild build scripts
 tsconfig.json       Root — references src and test configs
