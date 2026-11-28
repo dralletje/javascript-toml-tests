@@ -18,7 +18,7 @@
   "keywords": [],
   "author": "Michiel Dral <michiel@dral.dev>",
   "repository": {
-    "url": "https://github.com/dralletje/javascript-toml-tests"
+    "url": "git+https://github.com/dralletje/javascript-toml-tests.git"
   },
   "license": "ISC",
   "dependencies": {
