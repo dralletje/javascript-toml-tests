@@ -1,89 +1,28 @@
-import type { TestHarness } from "./index.ts";
+import type { TestFlags, TestHarness } from "./index.ts";
 
-export type TestFn = (...args: any[]) => any;
-export type TestOpts = {
-  skip?: boolean | string;
-  only?: boolean;
-  todo?: boolean | string;
-  timeout?: number;
-  [k: string]: unknown;
-};
+type Fn = (...args: any[]) => any;
 
-export const testAdapters = {
-  node: (t: any) => t,
+/**
+ * Registers through a framework's `.todo` / `.skip` / `.only` variants, as
+ * vitest, jest, bun and playwright have them for both tests and suites.
+ * `todo` is how this framework registers a todo; a reason in a string `skip`
+ * or `todo` is dropped, as these variants take none.
+ */
+const viaVariants =
+  (f: any, todo: (name: string, fn: Fn) => unknown) =>
+  (name: string, flags: TestFlags, fn: Fn) =>
+    flags.todo ? todo(name, fn)
+    : flags.skip ? f.skip(name, fn)
+    : flags.only ? f.only(name, fn)
+    : f(name, fn);
 
-  vitest: (t: any) => (name: string, opts: TestOpts, fn?: TestFn) => {
-    if (opts.todo) return t.todo(name);
-    if (opts.skip) return t.skip(name, opts, fn);
-    if (opts.only) return t.only(name, opts, fn);
-    return t(name, opts, fn);
-  },
+/** `.todo(name)` where the framework has it (jest's `describe` doesn't): else skipped */
+const viaVariantsWithTodo = (f: any) =>
+  viaVariants(f, (name, fn) => (f.todo ? f.todo(name) : f.skip(name, fn)));
 
-  jest: (t: any) => (name: string, opts: TestOpts, fn?: TestFn) => {
-    if (opts.todo) return t.todo(name);
-    const runner = opts.skip || opts.todo ? t.skip : opts.only ? t.only : t;
-    return runner(name, fn, opts.timeout);
-  },
-
-  bun: (t: any) => (name: string, opts: TestOpts, fn?: TestFn) => {
-    if (opts.todo) return t.todo(name);
-    const runner = opts.skip ? t.skip : opts.only ? t.only : t;
-    return runner(name, fn, opts.timeout);
-  },
-
-  playwright: (t: any) => (name: string, opts: TestOpts, fn?: TestFn) => {
-    const runner = opts.only ? t.only : t;
-    return runner(name, async (fixtures: any, info: any) => {
-      if (opts.skip) t.skip(true, typeof opts.skip === 'string' ? opts.skip : undefined);
-      if (opts.todo) t.fixme(true, typeof opts.todo === 'string' ? opts.todo : undefined);
-      if (opts.timeout) info.setTimeout(opts.timeout);
-      if (fn) return await fn(fixtures, info);
-    });
-  },
-};
-
-export type SuiteFn = () => void | Promise<void>;
-export type SuiteOpts = {
-  skip?: boolean | string;
-  only?: boolean;
-  todo?: boolean | string;
-  concurrency?: boolean | number;
-  timeout?: number;
-  [k: string]: unknown;
-};
-
-export const suiteAdapters = {
-  node: (s: any) => s,
-
-  vitest: (s: any) => (name: string, opts: SuiteOpts, fn: SuiteFn) => {
-    if (opts.todo) return s.todo(name);
-    if (opts.skip) return s.skip(name, opts, fn);
-    if (opts.only) return s.only(name, opts, fn);
-    if (opts.concurrency) return s.concurrent(name, opts, fn);
-    return s(name, opts, fn);
-  },
-
-  jest: (s: any) => (name: string, opts: SuiteOpts, fn: SuiteFn) => {
-    if (opts.todo) return s.todo(name);
-    const runner = opts.skip ? s.skip : opts.only ? s.only : s;
-    return runner(name, fn);
-  },
-
-  bun: (s: any) => (name: string, opts: SuiteOpts, fn: SuiteFn) => {
-    if (opts.todo) return s.todo(name);
-    const runner = opts.skip ? s.skip : opts.only ? s.only : s;
-    return runner(name, fn);
-  },
-
-  playwright: (s: any) => (name: string, opts: SuiteOpts, fn: SuiteFn) => {
-    let runner = opts.only ? s.only : opts.skip ? s.skip : s;
-    if (opts.concurrency) runner = runner.parallel ?? runner;
-    return runner(name, () => {
-      if (opts.todo) s.fixme();
-      fn();
-    });
-  },
-};
+/** playwright has `.fixme(name, fn)` for todo, for both `test` and `test.describe` */
+const viaVariantsWithFixme = (f: any) =>
+  viaVariants(f, (name, fn) => f.fixme(name, fn));
 
 /** A `expect(actual).toEqual(expected)` deep-equal, as vitest, jest, bun and playwright have */
 const expectToEqual =
@@ -92,36 +31,35 @@ const expectToEqual =
     expect(actual).toEqual(expected);
   };
 
+type ExpectFramework = { describe: any; it: any; expect: any };
+
+const expectAdapter = (t: ExpectFramework): TestHarness => ({
+  describe: viaVariantsWithTodo(t.describe),
+  it: viaVariantsWithTodo(t.it),
+  deepEqual: expectToEqual(t.expect),
+});
+
 /**
  * Builds a TestHarness from a test framework's own functions, using the
  * framework's default deep-equal assertion.
  */
 export const adapters = {
-  /** node:test, with node:assert's deepStrictEqual */
+  /**
+   * node:test, with node:assert's deepStrictEqual. node:test takes the flags
+   * as its options as they are, reasons included.
+   */
   node: (t: { describe: any; it: any; assert: any }): TestHarness => ({
-    describe: suiteAdapters.node(t.describe),
-    it: testAdapters.node(t.it),
+    describe: (name, flags, fn) => t.describe(name, flags, fn),
+    it: (name, flags, fn) => t.it(name, flags, fn),
     deepEqual: (actual, expected) => t.assert.deepStrictEqual(actual, expected),
   }),
-  vitest: (t: { describe: any; it: any; expect: any }): TestHarness => ({
-    describe: suiteAdapters.vitest(t.describe),
-    it: testAdapters.vitest(t.it),
-    deepEqual: expectToEqual(t.expect),
-  }),
-  jest: (t: { describe: any; it: any; expect: any }): TestHarness => ({
-    describe: suiteAdapters.jest(t.describe),
-    it: testAdapters.jest(t.it),
-    deepEqual: expectToEqual(t.expect),
-  }),
-  bun: (t: { describe: any; it: any; expect: any }): TestHarness => ({
-    describe: suiteAdapters.bun(t.describe),
-    it: testAdapters.bun(t.it),
-    deepEqual: expectToEqual(t.expect),
-  }),
-  /** `describe` is playwright's `test.describe`, `it` is `test` */
-  playwright: (t: { describe: any; it: any; expect: any }): TestHarness => ({
-    describe: suiteAdapters.playwright(t.describe),
-    it: testAdapters.playwright(t.it),
+  vitest: expectAdapter,
+  jest: expectAdapter,
+  bun: expectAdapter,
+  /** `describe` is playwright's `test.describe`, `it` is `test`; todo is `fixme` */
+  playwright: (t: ExpectFramework): TestHarness => ({
+    describe: viaVariantsWithFixme(t.describe),
+    it: viaVariantsWithFixme(t.it),
     deepEqual: expectToEqual(t.expect),
   }),
 };

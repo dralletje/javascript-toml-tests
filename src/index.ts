@@ -1,6 +1,7 @@
-import { parse } from "smol-toml";
-import { z } from "zod";
-import type { SuiteOpts, TestOpts } from "./test-adapters.ts";
+import { parse, TomlError } from "smol-toml";
+import * as v from "valibot";
+import { locate } from "./locations.ts";
+import type { Locations, TomlPath } from "./locations.ts";
 
 export { adapters } from "./test-adapters.ts";
 
@@ -51,117 +52,33 @@ export interface TomlTestOptions<
    * Checks the result of `run`, only in tests with an `output`.
    * Defaults to `deepEqual(actual, output)`.
    */
-  compare?: (comparison: TomlTestComparison<Output, Actual>) => void | Promise<void>;
+  compare?: (
+    comparison: TomlTestComparison<Output, Actual>,
+  ) => void | Promise<void>;
   /** Label (e.g. filename) for error messages */
   source?: string;
 }
 
-/** The default compare: the harness's deep-equal */
-function compareDeepEqual({
-  actual,
-  output,
-  deepEqual,
-}: TomlTestComparison<any, unknown>): void {
-  deepEqual(actual, output);
-}
-
-/** toml_test's options, with the default compare filled in */
-interface SuiteConfig {
-  harness: TestHarness;
-  run: (input: any, options: any) => unknown;
-  compare: (comparison: TomlTestComparison<any, any>) => void | Promise<void>;
-  source?: string;
-}
-
 /**
- * Recursive structure mirroring suite nesting, containing only line numbers.
+ * `only`, `skip` and `todo` as written on a test or named suite in the TOML
+ * file. A string `skip` or `todo` is the reason. Keys that aren't set are left out.
  */
-interface SuiteLineInfo {
-  testLines: number[]; // line number for each [[tests]] entry at this level
-  suiteLines: SuiteLineInfo[]; // line info for each [[suites]] entry
-}
-
-/**
- * Zod schemas for validating the TOML test document structure.
- */
-
-// A TOML value: string, number, bigint, boolean, Date, or recursively arrays/objects of TOML values
-const TomlValueSchema: z.ZodType<unknown> = z.lazy(() =>
-  z.union([
-    z.string(),
-    z.number(),
-    z.bigint(),
-    z.boolean(),
-    z.instanceof(Date),
-    z.array(TomlValueSchema),
-    z.record(z.string(), TomlValueSchema),
-  ]),
-);
-
-// A single test case — name is optional (falls back to stringified input)
-// Exactly one of: output, throws, doesntThrow must be present
-const TestCaseSchema = z
-  .object({
-    name: z.string().optional(),
-    input: TomlValueSchema,
-    output: TomlValueSchema.optional(),
-    throws: z.union([z.literal(true), z.string()]).optional(),
-    doesntThrow: z.literal(true).optional(),
-    options: z.record(z.string(), TomlValueSchema).optional(),
-
-    /// Would love to implement these universally, but I'm afraid
-    only: z.boolean().optional().default(false),
-    skip: z.boolean().optional().default(false),
-    todo: z.string().optional(),
-  })
-  .refine(
-    (t) => {
-      const count = [
-        t.output !== undefined,
-        t.throws !== undefined,
-        t.doesntThrow !== undefined,
-      ].filter(Boolean).length;
-      return count === 1;
-    },
-    {
-      message:
-        "Each test must have exactly one of: output, throws, or doesntThrow",
-    },
-  );
-
-type TestSuite = {
-  name?: string;
+export interface TestFlags {
   only?: boolean;
-  skip?: boolean;
-  todo?: string;
-  options?: Record<string, unknown>;
-  tests?: Array<z.infer<typeof TestCaseSchema>>;
-  suites?: Array<TestSuite>;
+  skip?: boolean | string;
+  todo?: boolean | string;
 }
-
-// Recursive suite schema
-const TestSuiteSchema: z.ZodType<TestSuite> = z.lazy(() =>
-  z.object({
-    name: z.string().optional(),
-    only: z.boolean().optional(),
-    skip: z.boolean().optional(),
-    todo: z.string().optional(),
-    options: z.record(z.string(), TomlValueSchema).optional(),
-    tests: z.array(TestCaseSchema).optional(),
-    suites: z.array(TestSuiteSchema).optional(),
-  }),
-);
 
 /**
  * Framework-agnostic test harness interface.
- * The caller provides these functions from whatever test framework they use
- * (node:test, vitest, jest, mocha, etc.).
+ * The caller provides these functions from whatever test framework they use,
+ * usually through `adapters`.
  */
 export interface TestHarness {
   /** Register a test suite / group (like `describe` in most frameworks) */
-  describe: (name: string, options: SuiteOpts, fn: () => void) => void;
+  describe: (name: string, flags: TestFlags, fn: () => void) => void;
   /** Register a single test case (like `it` or `test`) */
-  it: (name: string, options: TestOpts, fn: () => void | Promise<void>) => void;
+  it: (name: string, flags: TestFlags, fn: () => void | Promise<void>) => void;
   /**
    * Assert deep equality between actual and expected values: the test
    * framework's own deep-equal. Should throw on mismatch.
@@ -169,131 +86,194 @@ export interface TestHarness {
   deepEqual: (actual: unknown, expected: unknown) => void;
 }
 
-/**
- * Scans TOML source for array-of-tables headers and builds a tree of line numbers
- * mirroring the suite nesting structure.
+/*
+ * The schema of a test document. Objects are strict: an unknown key, usually
+ * a typo like `optoins` or `[[test]]`, is an error instead of being ignored.
  */
-function scanTestLines(toml: string): SuiteLineInfo {
-  const lines = toml.split("\n");
-  const headerRegex = /^\s*\[\[(.+?)\]\]\s*$/;
 
-  // Collect all array-of-tables headers with their line numbers
-  const headers: Array<{ path: string; line: number }> = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line) {
-      const match = line.match(headerRegex);
-      if (match && match[1]) {
-        headers.push({ path: match[1].trim(), line: i + 1 }); // 1-indexed
-      }
+const TomlValueSchema: v.GenericSchema<TomlValue> = v.lazy(() =>
+  v.union([
+    v.string(),
+    v.number(),
+    v.bigint(),
+    v.boolean(),
+    v.instance(Date),
+    v.array(TomlValueSchema),
+    v.record(v.string(), TomlValueSchema),
+  ]),
+);
+
+/** A strict object whose unknown-key error lists the keys it knows */
+function strictTable<const Entries extends v.ObjectEntries>(entries: Entries) {
+  const known = Object.keys(entries).join(", ");
+  return v.strictObject(entries, (issue) =>
+    issue.expected === "never" ?
+      `Unknown key ${issue.received}, expected one of: ${known}`
+    : `Expected a table, got ${issue.received}`,
+  );
+}
+
+const flagEntries = {
+  only: v.optional(v.boolean()),
+  skip: v.optional(v.union([v.boolean(), v.string()])),
+  todo: v.optional(v.union([v.boolean(), v.string()])),
+};
+
+const isRegExp = (pattern: string): boolean => {
+  try {
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const TestCaseSchema = v.pipe(
+  strictTable({
+    name: v.optional(v.string()),
+    input: TomlValueSchema,
+    options: v.optional(v.record(v.string(), TomlValueSchema)),
+    output: v.optional(TomlValueSchema),
+    throws: v.optional(
+      v.union([
+        v.literal(true),
+        v.pipe(
+          v.string(),
+          v.check(
+            isRegExp,
+            "throws must be true or a valid regular expression",
+          ),
+        ),
+      ]),
+    ),
+    doesntThrow: v.optional(v.literal(true)),
+    ...flagEntries,
+  }),
+  v.check(
+    (test) =>
+      [test.output, test.throws, test.doesntThrow].filter(
+        (x) => x !== undefined,
+      ).length === 1,
+    "Each test must have exactly one of: output, throws, or doesntThrow",
+  ),
+);
+
+type TestCase = v.InferOutput<typeof TestCaseSchema>;
+
+type TestSuite = TestFlags & {
+  name?: string;
+  options?: Record<string, TomlValue>;
+  tests?: TestCase[];
+  suites?: TestSuite[];
+};
+
+const TestSuiteSchema: v.GenericSchema<TestSuite> = v.lazy(() =>
+  v.pipe(
+    strictTable({
+      name: v.optional(v.string()),
+      options: v.optional(v.record(v.string(), TomlValueSchema)),
+      tests: v.optional(v.array(TestCaseSchema)),
+      suites: v.optional(v.array(TestSuiteSchema)),
+      ...flagEntries,
+    }),
+    v.check(
+      (suite) => suite.name !== undefined || !hasFlags(suite),
+      "only, skip and todo need a suite with a name: a nameless suite has no group to apply them to",
+    ),
+  ),
+);
+
+const hasFlags = (x: TestFlags) =>
+  x.only !== undefined || x.skip !== undefined || x.todo !== undefined;
+
+/** The flags that are set, and no others */
+function flagsOf({ only, skip, todo }: TestFlags): TestFlags {
+  return {
+    ...(only !== undefined && { only }),
+    ...(skip !== undefined && { skip }),
+    ...(todo !== undefined && { todo }),
+  };
+}
+
+/** `source:line`, `line N`, `source`, or nothing */
+function describeLocation(
+  source: string | undefined,
+  line: number | undefined,
+): string | undefined {
+  if (line === undefined) return source;
+  return source ? `${source}:${line}` : `line ${line}`;
+}
+
+const prefixed = (location: string | undefined, message: string) =>
+  location ? `${location}: ${message}` : message;
+
+/** `suites[0].tests[2].options` */
+const formatPath = (path: TomlPath): string =>
+  path
+    .map((key, i) =>
+      typeof key === "number" ? `[${key}]`
+      : i === 0 ? key
+      : `.${key}`,
+    )
+    .join("");
+
+/**
+ * Puts the test's location in front of an error's message. A non-Error thrown
+ * value, or an Error whose message can't be changed, is wrapped instead.
+ */
+function withLocation(err: unknown, location: string | undefined): unknown {
+  if (!location) return err;
+  if (err instanceof Error) {
+    try {
+      err.message = prefixed(location, err.message);
+      return err;
+    } catch {
+      return new Error(prefixed(location, err.message), { cause: err });
     }
   }
-
-  // Build the tree from the flat list of headers
-  const root: SuiteLineInfo = { testLines: [], suiteLines: [] };
-
-  for (const { path, line } of headers) {
-    // Split path into segments: "suites.suites.tests" -> ["suites", "suites", "tests"]
-    const segments = path.split(".");
-
-    // Navigate to the right suite
-    let current: SuiteLineInfo = root;
-    for (let i = 0; i < segments.length - 1; i++) {
-      const seg = segments[i];
-      if (seg === "suites") {
-        // Navigate into the last suite at this level
-        if (current.suiteLines.length > 0) {
-          current = current.suiteLines[current.suiteLines.length - 1]!;
-        }
-      }
-      // Skip other segments — they're not suite navigation
-    }
-
-    const lastSegment = segments[segments.length - 1];
-    if (lastSegment === "tests") {
-      current.testLines.push(line);
-    } else if (lastSegment === "suites") {
-      current.suiteLines.push({ testLines: [], suiteLines: [] });
-    }
-    // Ignore other paths like "tests.options", "suites.options" etc.
-  }
-
-  return root;
+  return new Error(prefixed(location, String(err)), { cause: err });
 }
 
 /**
  * Recursively finds all paths in a value that contain non-TOML-expressible types.
  * TOML-expressible types are: string, number, bigint, boolean, Date, plain objects, and arrays.
  * Returns an array of dot-path strings where non-TOML values are found.
- * Not called by toml_test itself: a test's `run` calls it when it wants the check.
+ * Not called by toml_test itself: call it in `compare` when you want the check.
  */
-export function findNonTomlPaths(value: unknown, path: string = "result"): string[] {
+export function findNonTomlPaths(
+  value: unknown,
+  path: string = "result",
+): string[] {
   const nonTomlPaths: string[] = [];
 
-  function isPlainObject(obj: unknown): boolean {
+  function isPlainObject(obj: unknown): obj is Record<string, unknown> {
     if (obj === null || typeof obj !== "object") return false;
     const proto = Object.getPrototypeOf(obj) as unknown;
     return proto === Object.prototype || proto === null;
   }
 
-  function isTomlExpressible(val: unknown): boolean {
-    const type = typeof val;
-
-    // Primitive TOML types
-    if (
-      type === "string"
-      || type === "number"
-      || type === "bigint"
-      || type === "boolean"
-    ) {
-      return true;
-    }
-
-    // Date instances (including smol-toml's TomlDate)
-    if (val instanceof Date) {
-      return true;
-    }
-
-    // null is NOT TOML-expressible
-    if (val === null) {
-      return false;
-    }
-
-    // Arrays: check elements recursively
-    if (Array.isArray(val)) {
-      return true;
-    }
-
-    // Plain objects: check values recursively
-    if (isPlainObject(val)) {
-      return true;
-    }
-
-    // Everything else (undefined, Symbol, Function, Set, Map, RegExp, class instances, etc.)
-    return false;
-  }
-
   function walk(val: unknown, currentPath: string): void {
-    if (!isTomlExpressible(val)) {
-      nonTomlPaths.push(currentPath);
-      return;
+    switch (typeof val) {
+      case "string":
+      case "number":
+      case "bigint":
+      case "boolean":
+        return;
     }
-
+    // Date instances, including smol-toml's TomlDate
+    if (val instanceof Date) return;
     if (Array.isArray(val)) {
-      for (let i = 0; i < val.length; i++) {
-        walk(val[i], `${currentPath}[${i}]`);
+      val.forEach((item, i) => walk(item, `${currentPath}[${i}]`));
+      return;
+    }
+    if (isPlainObject(val)) {
+      for (const [key, item] of Object.entries(val)) {
+        walk(item, `${currentPath}.${key}`);
       }
       return;
     }
-
-    if (val !== null && typeof val === "object" && isPlainObject(val)) {
-      for (const [key, value] of Object.entries(
-        val as Record<string, unknown>,
-      )) {
-        walk(value, `${currentPath}.${key}`);
-      }
-      return;
-    }
+    // Everything else: undefined, null, Symbol, Function, Set, Map, RegExp, class instances, ...
+    nonTomlPaths.push(currentPath);
   }
 
   walk(value, path);
@@ -301,11 +281,18 @@ export function findNonTomlPaths(value: unknown, path: string = "result"): strin
 }
 
 /**
- * Checks the error `run` threw against a test's `throws`: `true` accepts any
- * error, a string is a regex pattern the message must match.
+ * Checks what `run` threw against a test's `throws`: `true` accepts anything
+ * thrown, a string is a regex pattern an Error's message must match. A thrown
+ * value that isn't an Error has no message, so only `true` accepts it.
  */
-function checkThrown(throws: true | string, err: Error): void {
+function checkThrown(throws: true | string, err: unknown): void {
   if (throws === true) return;
+  if (!(err instanceof Error)) {
+    throw new Error(
+      `Expected an Error with a message matching pattern "${throws}", but got a thrown ${typeof err}: ${String(err)}`,
+      { cause: err },
+    );
+  }
   if (!new RegExp(throws).test(err.message)) {
     throw new Error(
       `Expected error message to match pattern "${throws}", but got: "${err.message}"`,
@@ -313,116 +300,102 @@ function checkThrown(throws: true | string, err: Error): void {
   }
 }
 
-/**
- * Processes a test suite recursively, creating describe/it blocks as needed.
- * Handles options merging from parent to child scope.
- */
-function processSuite(
-  suite: TestSuite,
-  parentOptions: Record<string, unknown>,
+/** toml_test's options, with the default compare filled in */
+interface SuiteConfig {
+  harness: TestHarness;
+  run: (input: any, options: any) => unknown;
+  compare: (comparison: TomlTestComparison<any, any>) => void | Promise<void>;
+  source: string | undefined;
+  locations: Locations;
+}
+
+/** Runs one test case: `run`, then the check its assertion type asks for */
+async function runTest(
+  test: TestCase,
+  options: Record<string, TomlValue>,
   config: SuiteConfig,
-  lineInfo: SuiteLineInfo,
+): Promise<void> {
+  let actual: unknown;
+  try {
+    actual = await config.run(test.input, options);
+  } catch (err) {
+    // Only an error from run can be the error a `throws` test expects
+    if (test.throws === undefined) throw err;
+    checkThrown(test.throws, err);
+    return;
+  }
+
+  if (test.throws !== undefined) {
+    throw new Error("Expected function to throw");
+  }
+  if (test.output !== undefined) {
+    await config.compare({
+      actual,
+      output: test.output,
+      deepEqual: config.harness.deepEqual,
+    });
+  }
+  // doesntThrow: run finished without an error
+}
+
+/**
+ * Registers a suite's tests and nested suites. A named suite becomes a
+ * `describe` block; a nameless one registers its contents at its parent's level.
+ * Options merge shallowly from outer to inner.
+ */
+function registerSuite(
+  suite: TestSuite,
+  parentOptions: Record<string, TomlValue>,
+  path: TomlPath,
+  config: SuiteConfig,
 ): void {
-  const { harness, run, compare, source } = config;
-  // Merge options: parent options + suite options
-  const suiteOptions = (suite.options ?? {})
-  const mergedOptions = { ...parentOptions, ...suiteOptions };
+  const { harness, source, locations } = config;
+  const suiteOptions = { ...parentOptions, ...suite.options };
 
-  const runContents = () => {
-    // Process test cases
-    const tests = suite.tests;
-    if (Array.isArray(tests)) {
-      for (let testIndex = 0; testIndex < tests.length; testIndex++) {
-        const test = tests[testIndex]!;
+  const registerContents = () => {
+    suite.tests?.forEach((test, index) => {
+      const location = describeLocation(
+        source,
+        locations.line([...path, "tests", index]),
+      );
+      const name = test.name ?? `${source ?? "Unknown"} #${index + 1}`;
 
-        // Use name if provided, otherwise fall back to stringified input
-        const testName = (test.name ) ?? `${source ?? "Unknown"} #${testIndex + 1}`;
+      harness.it(name, flagsOf(test), async () => {
+        try {
+          await runTest(test, { ...suiteOptions, ...test.options }, config);
+        } catch (err) {
+          throw withLocation(err, location);
+        }
+      });
+    });
 
-        harness.it(testName, {
-          only: test.only,
-          skip: test.skip,
-          todo: test.todo,
-        }, async () => {
-          // Merge test-level options on top of suite options
-          const testOptions = (test.options ?? {}) as Record<string, unknown>;
-          const finalOptions = { ...mergedOptions, ...testOptions };
-
-          // Get line number for this test
-          const line = lineInfo.testLines[testIndex];
-          const location =
-            line ?
-              source ? `${source}:${line}`
-              : `line ${line}`
-            : undefined;
-
-          try {
-            let actual: unknown;
-            try {
-              // Call the code under test (await in case it's async)
-              actual = await run(test.input, finalOptions);
-            } catch (err) {
-              // Only an error from run can be the error a `throws` test expects
-              if (test.throws !== undefined && err instanceof Error) {
-                checkThrown(test.throws, err);
-                return;
-              }
-              throw err;
-            }
-
-            if (test.throws !== undefined) {
-              // throws assertion: should have thrown, but didn't
-              throw new Error("Expected function to throw");
-            }
-            if (test.output !== undefined) {
-              await compare({
-                actual,
-                output: test.output,
-                deepEqual: harness.deepEqual,
-              });
-            }
-            // doesntThrow: run finished without an error
-          } catch (err) {
-            // Add the test's location and re-throw
-            if (err instanceof Error && location) {
-              try {
-                err.message = `${location}: ${err.message}`;
-              } catch {
-                let newerror = new Error(`In test ${location}`, { cause: err });
-                newerror.stack = undefined
-                err = newerror;
-              }
-            }
-            throw err;
-          }
-        });
-      }
-    }
-
-    // Process nested suites
-    const suites = suite.suites;
-    if (Array.isArray(suites)) {
-      for (let suiteIndex = 0; suiteIndex < suites.length; suiteIndex++) {
-        const nestedSuite = suites[suiteIndex];
-        const nestedLineInfo = lineInfo.suiteLines[suiteIndex] ?? {
-          testLines: [],
-          suiteLines: [],
-        };
-        processSuite(nestedSuite!, mergedOptions, config, nestedLineInfo);
-      }
-    }
+    suite.suites?.forEach((nested, index) => {
+      registerSuite(nested, suiteOptions, [...path, "suites", index], config);
+    });
   };
 
-  // If the suite has a name, wrap in describe block
-  harness.describe(suite.name ?? "Unnamed", { only: suite.only, skip: suite.skip, todo: suite.todo }, runContents);
+  if (suite.name === undefined) {
+    registerContents();
+  } else {
+    harness.describe(suite.name, flagsOf(suite), registerContents);
+  }
+}
+
+/** Registers a test that fails with `message`, for a document that can't be run */
+function registerFailure(harness: TestHarness, name: string, message: string) {
+  harness.it(name, {}, () => {
+    throw new Error(message);
+  });
 }
 
 /**
  * Parses a TOML test document and registers test suites/cases using the
  * provided test harness. Framework-agnostic — works with node:test, vitest,
- * jest, mocha, or any framework that provides describe/it/equal.
+ * jest, bun, playwright, or any framework that provides describe/it/deepEqual.
  *
  * `run` is called for every test case; `compare` checks its result in tests
- * with an `output`.
+ * with an `output`. A document that isn't valid TOML, or doesn't match the
+ * schema, registers failing tests that say what's wrong and where.
  */
 export function toml_test<
   Input extends TomlValue = TomlValue,
@@ -431,35 +404,50 @@ export function toml_test<
   Actual = unknown,
 >(options: TomlTestOptions<Input, Options, Output, Actual>): void {
   const { toml, harness, source } = options;
-  const suite = parse(toml);
-  const lineInfo = scanTestLines(toml);
 
-  // Validate the parsed suite against the schema
-  const validationResult = TestSuiteSchema.safeParse(suite);
+  let document: unknown;
+  try {
+    document = parse(toml);
+  } catch (err) {
+    if (!(err instanceof TomlError)) throw err;
+    registerFailure(
+      harness,
+      `Invalid TOML${source ? ` in ${source}` : ""}`,
+      prefixed(describeLocation(source, err.line), err.message),
+    );
+    return;
+  }
 
-  if (!validationResult.success) {
-    // Register failing tests for each validation error
-    for (const issue of validationResult.error.issues) {
-      const path = issue.path.length > 0 ? issue.path.join(".") : "root";
-      const errorMessage = `Validation error at ${path}: ${issue.message}`;
-      harness.it(`Schema validation error: ${path}`, {}, () => {
-        throw new Error(`${errorMessage} in ${source}`);
-      });
+  const locations = locate(toml);
+  const result = v.safeParse(TestSuiteSchema, document);
+
+  if (!result.success) {
+    for (const issue of result.issues) {
+      const path = (issue.path ?? []).map(
+        (item) => item.key as string | number,
+      );
+      const where = path.length > 0 ? formatPath(path) : "root";
+      registerFailure(
+        harness,
+        `Invalid test file: ${where}`,
+        prefixed(
+          describeLocation(source, locations.line(path)),
+          `${issue.message} (at ${where})`,
+        ),
+      );
     }
     return;
   }
 
-  // Use zod's output, not smol-toml's: its tables are plain objects, while
-  // smol-toml's have a null prototype that strict deep-equals reject
-  processSuite(
-    validationResult.data,
-    {},
-    {
-      harness,
-      run: options.run,
-      compare: options.compare ?? compareDeepEqual,
-      source,
-    },
-    lineInfo,
-  );
+  // Use valibot's output, not smol-toml's: it is built from plain objects,
+  // which strict deep-equals compare equal to object literals
+  registerSuite(result.output, {}, [], {
+    harness,
+    run: options.run,
+    compare:
+      options.compare
+      ?? (({ actual, output, deepEqual }) => deepEqual(actual, output)),
+    source,
+    locations,
+  });
 }

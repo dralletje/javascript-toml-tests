@@ -1,4 +1,4 @@
-# toml-test
+# @dral/toml-tests
 
 A framework-agnostic testing utility that parses TOML test suites and registers them with your test framework. Define test cases and expected outputs in TOML, give `toml_test` the code to run, and it registers everything for you.
 
@@ -61,6 +61,8 @@ toml_test({
 
 These deep-equals differ: `deepStrictEqual` also compares prototypes, so smol-toml's `TomlDate` is not equal to a plain `Date`, while `toEqual` ignores prototypes and keys set to `undefined`. For anything else, write a `TestHarness` yourself.
 
+`only`, `skip` and `todo` from the TOML file go through each framework's own variants (`it.only`, `describe.skip`, ...). Only node:test keeps the reason in a string `skip` or `todo`. jest's `describe` has no `todo`, so a todo suite is skipped there; in playwright, todo is `fixme`.
+
 ## TOML test file format
 
 Test files use **TOML 1.1**, which allows multiline inline tables — handy for writing expected output that is a nested object. Parsed by [`smol-toml`](https://github.com/nicolo-ribaudo/smol-toml) which supports TOML 1.1.
@@ -115,15 +117,28 @@ interface TestCase {
   output?: TomlValue;
   throws?: true | string;
   doesntThrow?: true;
+  // Passed to the test framework:
+  only?: boolean;
+  skip?: boolean | string; // a string is the reason
+  todo?: boolean | string;
 }
 
+// The file itself is a TestSuite
 interface TestSuite {
   name?: string;
   options?: Record<string, TomlValue>;
   tests?: TestCase[];
   suites?: TestSuite[];
+  // Only on a suite with a name:
+  only?: boolean;
+  skip?: boolean | string;
+  todo?: boolean | string;
 }
 ```
+
+These are all the keys there are: any other key, such as a misspelled `optoins` or `[[test]]`, is an error. See [Invalid test files](#invalid-test-files).
+
+A test without a `name` is named after its position: `<source> #<n>`, or `Unknown #<n>` without a `source`.
 
 ### Assertion types
 
@@ -142,7 +157,7 @@ output = "HELLO"
 
 #### `throws` — expect an error
 
-Set `throws = true` to assert that `run` throws any error. Set `throws` to a string to assert that the error message matches a regular expression pattern. `compare` isn't called.
+Set `throws = true` to assert that `run` throws (or rejects with) anything. Set `throws` to a string to assert that `run` throws an `Error` whose `message` matches it as a regular expression; a thrown value that isn't an `Error` fails it. An invalid pattern is reported when the file loads. `compare` isn't called.
 
 ```toml
 [[tests]]
@@ -182,6 +197,19 @@ This lets you set defaults at the file level and override per-suite or per-test.
 - A suite **with a `name`** creates a `describe()` block in the test output.
 - A suite **without a `name`** does not create any grouping — its tests and sub-suites appear at the parent's nesting level. Use nameless suites to combine options or split tests across files without adding noise to the output.
 
+The file is a suite too: give it a top-level `name` to group all its tests under it. Since a nameless suite has no group to apply them to, `only`, `skip` and `todo` need a suite with a name.
+
+## Invalid test files
+
+A test file that can't be run doesn't throw while tests are being registered. It registers failing tests that say what's wrong and where, so the rest of your tests still run:
+
+- **Not valid TOML:** one test, `Invalid TOML in <source>`, failing with the parser's message
+- **Not a valid test file:** one test per problem, `Invalid test file: <path>`: an unknown key, a test without exactly one of `output` / `throws` / `doesntThrow`, an invalid `throws` pattern, a value of the wrong type
+
+```
+typo.test.toml:5: Unknown key "optoins", expected one of: name, input, options, output, throws, doesntThrow, only, skip, todo (at tests[0].optoins)
+```
+
 ## Non-TOML result detection
 
 `findNonTomlPaths(value)` lists the paths in a value that hold types TOML cannot express (`undefined`, `null`, `Symbol`, `Function`, `Set`, `Map`, `RegExp`, class instances, etc.), to catch internal types leaking into what should be plain data. `toml_test` doesn't run it for you; call it in `compare`:
@@ -208,7 +236,7 @@ my-parser.test.toml:12: Result contains non-TOML-expressible values at: result.f
 
 ## Source line numbers
 
-When a test fails, the error message includes the line number in the TOML file where the test case was defined. If you pass a `source` label (typically the filename), errors use `source:line` format:
+When a test fails, the error message includes the line number in the TOML file where the test case was defined, whether it's written as a `[[tests]]` table, in an inline array or in a nested suite. Errors in the file itself point at the line of the offending key. If you pass a `source` label (typically the filename), errors use `source:line` format:
 
 ```
 my-parser.test.toml:12: Expected values to be strictly deep-equal
@@ -274,13 +302,19 @@ Parses a TOML test document and registers test suites/cases using the provided h
 
 ```typescript
 interface TestHarness {
-  describe: (name: string, options: SuiteOpts, fn: () => void) => void;
-  it: (name: string, options: TestOpts, fn: () => void | Promise<void>) => void;
+  describe: (name: string, flags: TestFlags, fn: () => void) => void;
+  it: (name: string, flags: TestFlags, fn: () => void | Promise<void>) => void;
   deepEqual: (actual: unknown, expected: unknown) => void;
+}
+
+interface TestFlags {
+  only?: boolean;
+  skip?: boolean | string;
+  todo?: boolean | string;
 }
 ```
 
-`options` carries `only`, `skip` and `todo` from the TOML file.
+`flags` carries `only`, `skip` and `todo` from the TOML file, with only the keys that are set. `describe` is called only for suites with a `name`. `deepEqual` should throw on a mismatch.
 
 ### `TomlValue`
 
